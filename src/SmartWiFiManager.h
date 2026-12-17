@@ -25,6 +25,7 @@
 #include <Arduino.h>
 #include <ESP8266WiFi.h>
 #include <ESP8266WebServer.h>
+#include <DNSServer.h>
 #include <LittleFS.h>
 #include <functional>
 
@@ -49,7 +50,10 @@
 #define WIFI_RUNTIME_SWITCH_MS       120000UL  //   2m  runtime disconnect wait
 #define WIFI_PORTAL_TIMEOUT_MS       180000UL  //   3m  portal auto-close
 #define WIFI_SERIAL_INTERVAL_MS        5000UL  //   5s  heartbeat interval
-#define WIFI_PORTAL_RESTART_DELAY_MS   5000UL  //   5s  delay before restart
+#define WIFI_PORTAL_RESTART_DELAY_MS        5000UL  //   5s  delay before restart
+#define WIFI_PORTAL_CONNECT_TIMEOUT_MS     20000UL  //  20s  portal live WiFi test timeout
+#define WIFI_PORTAL_IP_DISPLAY_MS           8000UL  //   8s  restart delay after IP shown
+#define WIFI_PORTAL_IP_FALLBACK_RESTART_MS 15000UL  //  15s  max wait if client left AP
 #define WIFI_DOT_INTERVAL_MS          10000UL  //  10s  progress dot interval
 #define WIFI_RECONNECT_INTERVAL_MS    30000UL  //  30s  retry same network interval
 
@@ -88,6 +92,14 @@ enum SmartWiFiState
     WIFI_PORTAL         =  7   ///< Captive portal active
 };
 
+enum PortalConnectState
+{
+    PORTAL_CONN_IDLE       = 0,  ///< Waiting for form submission
+    PORTAL_CONN_CONNECTING = 1,  ///< Testing saved WiFi1 in WIFI_AP_STA
+    PORTAL_CONN_CONNECTED  = 2,  ///< Connected with valid DHCP IP
+    PORTAL_CONN_FAILED     = 3   ///< Test connection failed or timed out
+};
+
 // ─────────────────────────────────────────────────────────────
 //  Credential storage
 // ─────────────────────────────────────────────────────────────
@@ -112,7 +124,13 @@ public:
     // ── Public API ───────────────────────────────────────────
 
     /** begin() — call once from setup() */
-    void begin();
+    void begin() { begin(_customDeviceName ? _deviceName : DEVICE_NAME); }
+
+    /** begin(deviceName) — call once from setup() with custom portal prefix */
+    void begin(const char* deviceName);
+
+    /** setDeviceName() — set custom portal SSID prefix (max 24 chars) */
+    void setDeviceName(const char* deviceName);
 
     /** loop() — call every iteration of main loop() — never blocks */
     void loop();
@@ -291,8 +309,12 @@ private:
     unsigned long _connectedTime;      ///< When connection confirmed
     bool          _connectBeginCalled; ///< WiFi.begin() already called
     bool          _waitingForIP;       ///< Connected — waiting for DHCP IP
+    bool          _isDhcpRetry;        ///< True during DHCP retry (preserves timeout)
     bool          _isRuntimeReconnect; ///< true=runtime disconnect false=boot
+    bool          _triedWifi1;         ///< Already attempted WiFi1 in current cycle
+    bool          _triedWifi2;         ///< Already attempted WiFi2 in current cycle
     uint8_t       _reconnectCount;     ///< Total reconnection counter
+    void          resetCycleTracking();
 
     // ── Callbacks ─────────────────────────────────────────────
     std::function<void()> _onConnectCb;
@@ -301,20 +323,34 @@ private:
     std::function<void()> _onPortalStopCb;
 
     // ── Portal ───────────────────────────────────────────────
-    ESP8266WebServer  _server;           ///< Web server on port 80
-    bool              _portalStarted;       ///< SoftAP + server running
-    bool              _saveRequested;       ///< Credentials received from form
-    bool              _restartPending;      ///< Waiting to restart
-    bool              _portalWifiConnected; ///< WiFi connected while portal active
-    unsigned long     _restartTime;      ///< When to restart
-    unsigned long     _portalStartTime;  ///< When portal started
+    ESP8266WebServer   _server;                ///< Web server on port 80
+    DNSServer          _dnsServer;             ///< Captive portal DNS server (port 53)
+    bool               _portalStarted;         ///< SoftAP + server running
+    bool               _restartPending;        ///< Waiting to restart
+    bool               _portalWifiConnected;   ///< WiFi connected while portal active
+    unsigned long      _restartTime;           ///< When restart timer started
+    unsigned long      _portalStartTime;       ///< When portal started
+    PortalConnectState _portalConnectState;    ///< Live WiFi test state after /save
+    unsigned long      _portalConnectStart;    ///< When live WiFi test started
+    bool               _portalStatusDelivered; ///< True once browser fetched IP
+    char               _portalConnectIP[16];   ///< Assigned STA IP address
+    char               _portalConnectGateway[16]; ///< Assigned gateway IP
+    int32_t            _portalConnectRSSI;     ///< Connected RSSI in dBm
+    char               _portalFailReason[48];  ///< Failure reason for portal UI
+
+    // ── Device identity ──────────────────────────────────────
+    char              _deviceName[25];   ///< Portal SSID prefix (max 24 + null)
+    bool              _customDeviceName; ///< True if setDeviceName() was called
 
     void startPortal();
     void stopPortal();
     void handleRoot();
     void handleSave();
     void handleScan();
+    void handlePortalStatus();
+    void handleRestart();
     void handleNotFound();
+    void processPortalConnect();
 
     // ── Credentials ──────────────────────────────────────────
     WiFiCredentials _wifi1;

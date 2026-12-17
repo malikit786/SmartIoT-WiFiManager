@@ -53,13 +53,24 @@ namespace PortalPages
     String buildScanResults(int networkCount);
 
     /**
+     *  buildConnectingPage()
+     *
+     *  Returns the Tasmota-style live connecting page shown after /save.
+     *  Polls /status until ESP8266 connects and displays the assigned IP,
+     *  gateway, RSSI, copy/open link, or failure reason with retry option.
+     *
+     *  @param ssid  The saved WiFi1 SSID being tested
+     */
+    String buildConnectingPage(const String& ssid);
+
+    /**
      *  buildSuccessPage()
      *
      *  Returns the success page shown after credentials are saved.
-     *  Includes 5-second countdown and restart message.
+     *  Displays the assigned IP address (when provided) and countdown.
      *
      *  @param ssid  The saved WiFi1 SSID
-     *  @param ip    Current IP (portal IP before restart)
+     *  @param ip    Assigned WiFi IP address (or empty if not connected yet)
      */
     String buildSuccessPage(const String& ssid,
                             const String& ip);

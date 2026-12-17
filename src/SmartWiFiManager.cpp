@@ -1,8 +1,8 @@
 /**
  * ============================================================
  *  SmartIoT Core - WiFi Manager
- *  File    : WiFiManager.cpp
- *  Version : 1.0.0-phase3
+ *  File    : SmartWiFiManager.cpp
+ *  Version : 1.0.1
  *  Target  : ESP8266 (Wemos D1 Mini) / Arduino Framework
  * ============================================================
  */
@@ -27,13 +27,28 @@ SmartWiFiManager::SmartWiFiManager()
     , _wifiConnected(false)
     , _internetConnected(false)
     , _wifiConnectedSince(0)
+    , _connectStartTime(0)
+    , _dotPrintTime(0)
+    , _disconnectTime(0)
+    , _connectedTime(0)
+    , _connectBeginCalled(false)
+    , _waitingForIP(false)
+    , _isDhcpRetry(false)
+    , _isRuntimeReconnect(false)
+    , _triedWifi1(false)
+    , _triedWifi2(false)
+    , _reconnectCount(0)
     , _server(80)
     , _portalStarted(false)
-    , _saveRequested(false)
     , _restartPending(false)
     , _portalWifiConnected(false)
     , _restartTime(0)
     , _portalStartTime(0)
+    , _portalConnectState(PORTAL_CONN_IDLE)
+    , _portalConnectStart(0)
+    , _portalStatusDelivered(false)
+    , _portalConnectRSSI(0)
+    , _customDeviceName(false)
     , _hasWifi1(false)
     , _hasWifi2(false)
     , _hasLastSSID(false)
@@ -42,26 +57,38 @@ SmartWiFiManager::SmartWiFiManager()
     , _lastInternetCheckTime(0)
     , _lastScanTime(0)
     , _stateEnteredTime(0)
-    , _connectStartTime(0)
-    , _dotPrintTime(0)
-    , _disconnectTime(0)
-    , _connectedTime(0)
-    , _connectBeginCalled(false)
-    , _waitingForIP(false)
-    , _isRuntimeReconnect(false)
-    , _reconnectCount(0)
 {
-    memset(&_wifi1,   0, sizeof(_wifi1));
-    memset(&_wifi2,   0, sizeof(_wifi2));
-    memset(_lastSSID, 0, sizeof(_lastSSID));
+    memset(&_wifi1,               0, sizeof(_wifi1));
+    memset(&_wifi2,               0, sizeof(_wifi2));
+    memset(_lastSSID,             0, sizeof(_lastSSID));
+    memset(_portalConnectIP,      0, sizeof(_portalConnectIP));
+    memset(_portalConnectGateway, 0, sizeof(_portalConnectGateway));
+    memset(_portalFailReason,     0, sizeof(_portalFailReason));
+    strlcpy(_deviceName, DEVICE_NAME, sizeof(_deviceName));
+}
+
+// ─────────────────────────────────────────────────────────────
+//  setDeviceName()
+// ─────────────────────────────────────────────────────────────
+
+void SmartWiFiManager::setDeviceName(const char* deviceName)
+{
+    if (!deviceName || deviceName[0] == '\0') return;
+    strlcpy(_deviceName, deviceName, sizeof(_deviceName));
+    _customDeviceName = true;
 }
 
 // ─────────────────────────────────────────────────────────────
 //  begin()
 // ─────────────────────────────────────────────────────────────
 
-void SmartWiFiManager::begin()
+void SmartWiFiManager::begin(const char* deviceName)
 {
+    if (deviceName && deviceName[0] != '\0')
+    {
+        strlcpy(_deviceName, deviceName, sizeof(_deviceName));
+    }
+
     Serial.begin(115200);
     delay(300);
 
@@ -122,9 +149,18 @@ void SmartWiFiManager::setState(SmartWiFiState newState)
 {
     if (_currentState == newState) return;
 
-    _currentState     = newState;
-    _stateEnteredTime = millis();
-    _stateFirstRun    = true;   // signal handlers to run entry logic
+    _currentState       = newState;
+    _stateEnteredTime   = millis();
+    _stateFirstRun      = true;   // signal handlers to run entry logic
+    _waitingForIP       = false;
+    _connectBeginCalled = false;
+    _isDhcpRetry        = false;
+}
+
+void SmartWiFiManager::resetCycleTracking()
+{
+    _triedWifi1 = false;
+    _triedWifi2 = false;
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -186,7 +222,22 @@ void SmartWiFiManager::handleLoadSettings()
     // Load last SSID from separate file - safe even if corrupt
     loadLastSSID();
 
+    // Ensure last SSID actually matches a saved credential
+    if (_hasLastSSID)
+    {
+        bool matchesSaved = (_hasWifi1 && isSameSSID(_wifi1.ssid, _lastSSID)) ||
+                            (_hasWifi2 && isSameSSID(_wifi2.ssid, _lastSSID));
+        if (!matchesSaved)
+        {
+            WIFI_LOG("[WiFi] Stale last SSID does not match saved credentials - cleared");
+            memset(_lastSSID, 0, sizeof(_lastSSID));
+            _hasLastSSID = false;
+            LittleFS.remove(WIFI_LAST_FILE);
+        }
+    }
+
     _printCredentialStatus();
+    resetCycleTracking();
 
     if (_hasLastSSID)
     {
@@ -222,9 +273,15 @@ void SmartWiFiManager::handleConnectLast()
         // Password comes from WiFi1 or WiFi2 - whichever matches
         const char* password = "";
         if (_hasWifi1 && isSameSSID(_wifi1.ssid, _lastSSID))
-            password = _wifi1.password;
+        {
+            password    = _wifi1.password;
+            _triedWifi1 = true;
+        }
         else if (_hasWifi2 && isSameSSID(_wifi2.ssid, _lastSSID))
-            password = _wifi2.password;
+        {
+            password    = _wifi2.password;
+            _triedWifi2 = true;
+        }
 
         startConnection(_lastSSID, password);
         return;
@@ -240,8 +297,7 @@ void SmartWiFiManager::handleConnectLast()
         WIFI_LOG("[WiFi] ...");
     }
 
-    // ── Timeout - 120 seconds ───────────────────────────────
-    // Boot timeout = 120s, Runtime timeout = 60s
+    // ── Timeout - 120 seconds (boot) / 60 seconds (runtime) ─
     unsigned long timeout = _isRuntimeReconnect
                           ? WIFI_TIMEOUT_LAST_RUNTIME_MS
                           : WIFI_TIMEOUT_LAST_MS;
@@ -250,21 +306,16 @@ void SmartWiFiManager::handleConnectLast()
     {
         WIFI_LOG_VAL("[WiFi] Timeout: ", _lastSSID);
 
-        // Avoid trying same network twice
-        if (_hasWifi1 && !isSameSSID(_wifi1.ssid, _lastSSID))
+        // Try remaining untried network without repeating the same SSID
+        if (_hasWifi1 && !_triedWifi1)
         {
             WIFI_LOG("[WiFi] Trying WiFi1...");
             setState(WIFI_CONNECT_PRIMARY);
         }
-        else if (_hasWifi2 && !isSameSSID(_wifi2.ssid, _lastSSID))
+        else if (_hasWifi2 && !_triedWifi2)
         {
             WIFI_LOG("[WiFi] Trying WiFi2...");
             setState(WIFI_CONNECT_BACKUP);
-        }
-        else if (_hasWifi1)
-        {
-            // Last SSID is same as WiFi1 - still try it fresh
-            setState(WIFI_CONNECT_PRIMARY);
         }
         else
         {
@@ -284,6 +335,7 @@ void SmartWiFiManager::handleConnectPrimary()
     if (_stateFirstRun)
     {
         _stateFirstRun = false;
+        _triedWifi1    = true;
         startConnection(_wifi1.ssid, _wifi1.password);
         return;
     }
@@ -300,7 +352,7 @@ void SmartWiFiManager::handleConnectPrimary()
     {
         WIFI_LOG_VAL("[WiFi] Timeout: ", _wifi1.ssid);
 
-        if (_hasWifi2)
+        if (_hasWifi2 && !_triedWifi2)
         {
             WIFI_LOG("[WiFi] Trying WiFi2...");
             setState(WIFI_CONNECT_BACKUP);
@@ -323,6 +375,7 @@ void SmartWiFiManager::handleConnectBackup()
     if (_stateFirstRun)
     {
         _stateFirstRun = false;
+        _triedWifi2    = true;
         startConnection(_wifi2.ssid, _wifi2.password);
         return;
     }
@@ -338,8 +391,17 @@ void SmartWiFiManager::handleConnectBackup()
     if (millis() - _connectStartTime >= WIFI_TIMEOUT_BACKUP_MS)
     {
         WIFI_LOG_VAL("[WiFi] Timeout: ", _wifi2.ssid);
-        WIFI_LOG("[WiFi] All networks failed - starting portal");
-        setState(WIFI_PORTAL);
+
+        if (_hasWifi1 && !_triedWifi1)
+        {
+            WIFI_LOG("[WiFi] Trying WiFi1...");
+            setState(WIFI_CONNECT_PRIMARY);
+        }
+        else
+        {
+            WIFI_LOG("[WiFi] All networks failed - starting portal");
+            setState(WIFI_PORTAL);
+        }
     }
 }
 
@@ -364,7 +426,7 @@ void SmartWiFiManager::handleConnected()
     if (WiFi.status() != WL_CONNECTED)
     {
         WIFI_LOG("[WiFi] Connection lost");
-        WIFI_LOG_VAL("[WiFi] Was connected to: ", WiFi.SSID().c_str());
+        WIFI_LOG_VAL("[WiFi] Was connected to: ", _lastSSID);
         _disconnectTime = millis();
         setState(WIFI_DISCONNECTED);
     }
@@ -375,7 +437,7 @@ void SmartWiFiManager::handleConnected()
 //  Runtime disconnect handler
 //
 //  Strategy:
-//    Wait 5 minutes on same network before trying another
+//    Wait WIFI_RUNTIME_SWITCH_MS (2 min) before trying another
 //    This avoids unnecessary switching on temporary drops
 //    Firmware keeps running - only cloud comm pauses
 // ─────────────────────────────────────────────────────────────
@@ -387,6 +449,7 @@ void SmartWiFiManager::handleDisconnected()
         _stateFirstRun      = false;
         _wifiConnected      = false;
         _wifiConnectedSince = 0;
+        _dotPrintTime       = millis();
 
         // Fire disconnect callback
         if (_onDisconnectCb) _onDisconnectCb();
@@ -402,12 +465,13 @@ void SmartWiFiManager::handleDisconnected()
         WIFI_LOG("[WiFi] ...");
     }
 
-    // ── 5 minute wait - then restart connection sequence ────
+    // ── Wait WIFI_RUNTIME_SWITCH_MS then restart sequence ───
     if (millis() - _disconnectTime >= WIFI_RUNTIME_SWITCH_MS)
     {
         WIFI_LOG("[WiFi] Restarting connection sequence...");
         _reconnectCount++;
         _isRuntimeReconnect = true;   // runtime - use shorter timeouts
+        resetCycleTracking();
 
         if (_hasLastSSID)
             setState(WIFI_CONNECT_LAST);
@@ -438,7 +502,12 @@ void SmartWiFiManager::startConnection(const char* ssid, const char* password)
 
     WiFi.begin(ssid, password);
 
-    _connectStartTime    = millis();
+    // Preserve _connectStartTime on DHCP retries so state timeout still expires
+    if (!_isDhcpRetry)
+    {
+        _connectStartTime = millis();
+    }
+    _isDhcpRetry         = false;
     _dotPrintTime        = millis();
     _connectBeginCalled  = true;
     _waitingForIP        = false;
@@ -496,8 +565,8 @@ bool SmartWiFiManager::checkConnection()
 
     _waitingForIP       = false;
     _connectBeginCalled = false;
+    _isDhcpRetry        = true;   // preserve _connectStartTime in startConnection()
     _stateFirstRun      = true;   // force startConnection() next loop
-    // _connectStartTime intentionally NOT reset here
 
     return false;
 }
@@ -583,14 +652,30 @@ void SmartWiFiManager::handlePortal()
         startPortal();
     }
 
-    // ── Restart pending - wait 5 seconds then restart ────────
+    // ── Live WiFi connection test after /save (Tasmota-style) ─
+    if (_portalConnectState == PORTAL_CONN_CONNECTING)
+    {
+        processPortalConnect();
+    }
+
+    // ── Restart pending - wait then restart ──────────────────
     if (_restartPending)
     {
-        if (millis() - _restartTime >= WIFI_PORTAL_RESTART_DELAY_MS)
+        unsigned long restartDelay = WIFI_PORTAL_RESTART_DELAY_MS;
+        if (_portalConnectState == PORTAL_CONN_CONNECTED)
+        {
+            restartDelay = _portalStatusDelivered
+                         ? WIFI_PORTAL_IP_DISPLAY_MS
+                         : WIFI_PORTAL_IP_FALLBACK_RESTART_MS;
+        }
+
+        if (millis() - _restartTime >= restartDelay)
         {
             WIFI_LOG("[WiFi] Restarting now...");
+            Serial.flush();
             ESP.restart();
         }
+        _dnsServer.processNextRequest();
         _server.handleClient();
         return;
     }
@@ -598,32 +683,36 @@ void SmartWiFiManager::handlePortal()
     // ── Bug 6 Fix: Monitor WiFi while portal is active ───────
     // Log connection status but DO NOT change state (Bug 7)
     // Portal stays open regardless of WiFi status
-    if (WiFi.status() == WL_CONNECTED)
+    if (_portalConnectState == PORTAL_CONN_IDLE)
     {
-        // Only log once when connection detected
-        if (!_portalWifiConnected)
+        if (WiFi.status() == WL_CONNECTED)
         {
-            _portalWifiConnected = true;
-            _printUptime();
-            Serial.print(F("[WiFi] Network connected while portal active: "));
-            Serial.println(WiFi.SSID().c_str());
-            _printUptime();
-            Serial.print(F("[WiFi] IP Address: "));
-            Serial.println(WiFi.localIP().toString().c_str());
-            WIFI_LOG("[WiFi] Portal remains open for configuration");
+            // Only log once when connection detected
+            if (!_portalWifiConnected)
+            {
+                _portalWifiConnected = true;
+                _printUptime();
+                Serial.print(F("[WiFi] Network connected while portal active: "));
+                Serial.println(WiFi.SSID().c_str());
+                _printUptime();
+                Serial.print(F("[WiFi] IP Address: "));
+                Serial.println(WiFi.localIP().toString().c_str());
+                WIFI_LOG("[WiFi] Portal remains open for configuration");
+            }
         }
-    }
-    else
-    {
-        // Reset flag if disconnected
-        if (_portalWifiConnected)
+        else
         {
-            _portalWifiConnected = false;
-            WIFI_LOG("[WiFi] Network disconnected - portal still active");
+            // Reset flag if disconnected
+            if (_portalWifiConnected)
+            {
+                _portalWifiConnected = false;
+                WIFI_LOG("[WiFi] Network disconnected - portal still active");
+            }
         }
     }
 
-    // ── Handle incoming HTTP requests - non-blocking ─────────
+    // ── Handle captive DNS + incoming HTTP requests ──────────
+    _dnsServer.processNextRequest();
     _server.handleClient();
 
     // ── Portal timeout - 3 minutes ───────────────────────────
@@ -635,7 +724,8 @@ void SmartWiFiManager::handlePortal()
         if (_hasWifi1)
         {
             WIFI_LOG("[WiFi] Trying saved credentials...");
-            setState(WIFI_CONNECT_PRIMARY);
+            resetCycleTracking();
+            setState(_hasLastSSID ? WIFI_CONNECT_LAST : WIFI_CONNECT_PRIMARY);
         }
         else
         {
@@ -648,12 +738,16 @@ void SmartWiFiManager::handlePortal()
 
 // ─────────────────────────────────────────────────────────────
 //  startPortal()
-//  Start SoftAP and web server
+//  Start SoftAP, captive DNS, and web server
 // ─────────────────────────────────────────────────────────────
 
 void SmartWiFiManager::startPortal()
 {
     WIFI_LOG("[WiFi] ---- Portal ----");
+
+    // Fire portal start callback BEFORE binding port 80
+    // so user application can stop its own web server first
+    if (_onPortalStartCb) _onPortalStartCb();
 
     String apName = _getDeviceName();
 
@@ -661,50 +755,65 @@ void SmartWiFiManager::startPortal()
     WiFi.mode(WIFI_AP_STA);
     WiFi.softAP(apName.c_str());
 
+    IPAddress apIP = WiFi.softAPIP();
+
     _printUptime();
     Serial.print(F("[WiFi] SoftAP started: "));
     Serial.println(apName);
 
     _printUptime();
     Serial.print(F("[WiFi] Portal IP: "));
-    Serial.println(WiFi.softAPIP().toString());
+    Serial.println(apIP.toString());
+
+    // Start wildcard DNS server for automatic captive portal popup
+    _dnsServer.setErrorReplyCode(DNSReplyCode::NoError);
+    _dnsServer.start(53, "*", apIP);
 
     // Register web server routes
-    _server.on("/",       [this]() { handleRoot(); });
-    _server.on("/save",   [this]() { handleSave(); });
-    _server.on("/scan",   [this]() { handleScan(); });
-    _server.onNotFound(   [this]() { handleNotFound(); });
+    _server.on("/",            [this]() { handleRoot(); });
+    _server.on("/save",        [this]() { handleSave(); });
+    _server.on("/scan",        [this]() { handleScan(); });
+    _server.on("/status",      [this]() { handlePortalStatus(); });
+    _server.on("/restart",     [this]() { handleRestart(); });
+    _server.on("/favicon.ico", [this]() { _server.send(204, "text/plain", ""); });
+    _server.onNotFound(        [this]() { handleNotFound(); });
 
     _server.begin();
-    WIFI_LOG("[WiFi] Web server started");
+    WIFI_LOG("[WiFi] Web server & DNS started");
     WIFI_LOG("[WiFi] Waiting for configuration...");
 
-    // Fire portal start callback — user should stop their server on port 80
-    if (_onPortalStartCb) _onPortalStartCb();
-
-    _portalStarted   = true;
-    _portalStartTime = millis();
+    _portalStarted         = true;
+    _portalWifiConnected   = false;
+    _restartPending        = false;
+    _portalConnectState    = PORTAL_CONN_IDLE;
+    _portalStatusDelivered = false;
+    _portalStartTime       = millis();
 }
 
 // ─────────────────────────────────────────────────────────────
 //  stopPortal()
-//  Stop SoftAP and web server cleanly
+//  Stop DNS, web server, and SoftAP cleanly
 // ─────────────────────────────────────────────────────────────
 
 void SmartWiFiManager::stopPortal()
 {
     if (!_portalStarted) return;
 
-    // Fire portal stop callback before shutting down
-    // User can reclaim port 80 here
-    if (_onPortalStopCb) _onPortalStopCb();
-
+    _dnsServer.stop();
     _server.stop();
     WiFi.softAPdisconnect(true);
     WiFi.mode(WIFI_STA);
-    _portalStarted = false;
+    _portalStarted         = false;
+    _portalWifiConnected   = false;
+    _restartPending        = false;
+    _portalConnectState    = PORTAL_CONN_IDLE;
+    _portalStatusDelivered = false;
 
     WIFI_LOG("[WiFi] Portal stopped");
+
+    // Fire portal stop callback AFTER port 80 is released
+    // so user application can safely reclaim port 80
+    if (_onPortalStopCb) _onPortalStopCb();
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -715,7 +824,19 @@ void SmartWiFiManager::stopPortal()
 void SmartWiFiManager::handleRoot()
 {
     WIFI_LOG("[WiFi] Client connected to portal");
-    WiFi.scanNetworks(true);   // async scan - non-blocking
+    _portalStartTime = millis();   // extend timeout while user is active
+
+    if (_portalConnectState == PORTAL_CONN_FAILED)
+    {
+        _portalConnectState = PORTAL_CONN_IDLE;
+    }
+
+    if (_portalConnectState != PORTAL_CONN_CONNECTING &&
+        WiFi.scanComplete() != WIFI_SCAN_RUNNING)
+    {
+        WiFi.scanNetworks(true);   // async scan - non-blocking
+    }
+
     _server.send(200, "text/html",
         PortalPages::buildPortalPage(_getDeviceName(), ""));
 }
@@ -728,6 +849,14 @@ void SmartWiFiManager::handleRoot()
 
 void SmartWiFiManager::handleScan()
 {
+    if (_server.hasArg("refresh"))
+    {
+        WiFi.scanDelete();
+        WiFi.scanNetworks(true);
+        _server.send(200, "text/plain", "scanning");
+        return;
+    }
+
     int n = WiFi.scanComplete();
 
     if (n == WIFI_SCAN_RUNNING)
@@ -737,10 +866,17 @@ void SmartWiFiManager::handleScan()
         return;
     }
 
-    if (n <= 0)
+    if (n < 0)
     {
-        // No networks found or scan not started yet
+        // WIFI_SCAN_FAILED (-2): no scan running yet - start one and keep polling
         WiFi.scanNetworks(true);
+        _server.send(200, "text/plain", "scanning");
+        return;
+    }
+
+    if (n == 0)
+    {
+        WiFi.scanDelete();
         _server.send(200, "text/plain", "none");
         return;
     }
@@ -766,13 +902,31 @@ void SmartWiFiManager::handleSave()
     String w2ssid = _server.arg("wifi2_ssid");
     String w2pass = _server.arg("wifi2_pass");
 
-    // Validate - at least WiFi1 SSID must be present
-    if (w1ssid.length() == 0)
+    w1ssid.trim();
+    w2ssid.trim();
+
+    // Validate - WiFi1 SSID must be 1..32 bytes and password <= 64 bytes
+    if (!validateSSID(w1ssid.c_str()) || w1pass.length() > 64)
     {
-        WIFI_LOG("[WiFi] Save rejected - WiFi1 SSID is empty");
+        WIFI_LOG("[WiFi] Save rejected - invalid WiFi1 credentials");
         _server.send(400, "text/html",
-            "<h2>Error: WiFi 1 SSID cannot be empty</h2>"
-            "<a href='/'>Go Back</a>");
+            "<!DOCTYPE html><html><body style='font-family:Arial;background:#1a1a2e;"
+            "color:#eee;text-align:center;padding:30px;'>"
+            "<h2 style='color:#e94560;'>Invalid WiFi 1 SSID or Password</h2>"
+            "<p>SSID must be 1-32 characters and password up to 64 characters.</p>"
+            "<a href='/' style='color:#0f9b8e;'>Go Back</a></body></html>");
+        return;
+    }
+
+    if (w2ssid.length() > 0 && (!validateSSID(w2ssid.c_str()) || w2pass.length() > 64))
+    {
+        WIFI_LOG("[WiFi] Save rejected - invalid WiFi2 credentials");
+        _server.send(400, "text/html",
+            "<!DOCTYPE html><html><body style='font-family:Arial;background:#1a1a2e;"
+            "color:#eee;text-align:center;padding:30px;'>"
+            "<h2 style='color:#e94560;'>Invalid WiFi 2 SSID or Password</h2>"
+            "<p>SSID must be 1-32 characters and password up to 64 characters.</p>"
+            "<a href='/' style='color:#0f9b8e;'>Go Back</a></body></html>");
         return;
     }
 
@@ -785,7 +939,7 @@ void SmartWiFiManager::handleSave()
     Serial.print(F("[WiFi] WiFi1: "));
     Serial.println(_wifi1.ssid);
 
-    // Store WiFi2 if provided
+    // Store WiFi2 if provided, otherwise explicitly clear old WiFi2
     if (w2ssid.length() > 0)
     {
         strlcpy(_wifi2.ssid,     w2ssid.c_str(), sizeof(_wifi2.ssid));
@@ -796,29 +950,205 @@ void SmartWiFiManager::handleSave()
         Serial.print(F("[WiFi] WiFi2: "));
         Serial.println(_wifi2.ssid);
     }
+    else
+    {
+        memset(&_wifi2, 0, sizeof(_wifi2));
+        _hasWifi2 = false;
+    }
 
     // Save to LittleFS
     WIFI_LOG("[WiFi] Saving to filesystem...");
-    if (saveCredentials())
+    if (!saveCredentials())
     {
-        WIFI_LOG("[WiFi] Saved OK");
+        WIFI_LOG("[WiFi] Save failed - keeping portal open");
+        _server.send(500, "text/html",
+            "<!DOCTYPE html><html><body style='font-family:Arial;background:#1a1a2e;"
+            "color:#eee;text-align:center;padding:30px;'>"
+            "<h2 style='color:#e94560;'>Failed to Save Credentials</h2>"
+            "<p>Flash filesystem write failed. Please try again.</p>"
+            "<a href='/' style='color:#0f9b8e;'>Go Back</a></body></html>");
+        return;
     }
-    else
+
+    WIFI_LOG("[WiFi] Saved OK");
+
+    // Clear stale /last.json before testing new WiFi1
+    memset(_lastSSID, 0, sizeof(_lastSSID));
+    _hasLastSSID = false;
+    if (LittleFS.exists(WIFI_LAST_FILE))
     {
-        WIFI_LOG("[WiFi] Save failed - will try connecting anyway");
+        LittleFS.remove(WIFI_LAST_FILE);
     }
 
-    String successPage = PortalPages::buildSuccessPage(
-        String(_wifi1.ssid),
-        WiFi.softAPIP().toString()
-    );
-    _server.send(200, "text/html", successPage);
+    // Start live non-blocking connection test in WIFI_AP_STA (Tasmota-style)
+    // SoftAP stays alive so browser receives the assigned IP address via /status
+    WiFi.scanDelete();
+    WiFi.disconnect(false);   // false keeps WIFI_AP_STA mode intact
+    WiFi.begin(_wifi1.ssid, _wifi1.password);
 
-    // Schedule restart
-    _restartPending = true;
-    _restartTime    = millis();
+    memset(_portalConnectIP,      0, sizeof(_portalConnectIP));
+    memset(_portalConnectGateway, 0, sizeof(_portalConnectGateway));
+    memset(_portalFailReason,     0, sizeof(_portalFailReason));
+    _portalConnectRSSI     = 0;
+    _portalConnectState    = PORTAL_CONN_CONNECTING;
+    _portalConnectStart    = millis();
+    _portalStatusDelivered = false;
+    _restartPending        = false;
+    _portalStartTime       = millis();
 
-    WIFI_LOG("[WiFi] Restarting in 5 seconds...");
+    WIFI_LOG_VAL("[WiFi] Testing connection to: ", _wifi1.ssid);
+
+    _server.send(200, "text/html",
+        PortalPages::buildConnectingPage(String(_wifi1.ssid)));
+}
+
+// ─────────────────────────────────────────────────────────────
+//  processPortalConnect()
+//  Non-blocking monitor for live WiFi test during portal
+// ─────────────────────────────────────────────────────────────
+
+void SmartWiFiManager::processPortalConnect()
+{
+    _portalStartTime = millis();   // do not time out portal mid-connect
+
+    wl_status_t st = WiFi.status();
+
+    // Connected with valid DHCP IP
+    if (st == WL_CONNECTED && WiFi.localIP()[0] != 0)
+    {
+        strlcpy(_portalConnectIP,
+                WiFi.localIP().toString().c_str(),
+                sizeof(_portalConnectIP));
+        strlcpy(_portalConnectGateway,
+                WiFi.gatewayIP().toString().c_str(),
+                sizeof(_portalConnectGateway));
+        _portalConnectRSSI = WiFi.RSSI();
+
+        // Persist last connected SSID
+        strlcpy(_lastSSID, _wifi1.ssid, sizeof(_lastSSID));
+        _hasLastSSID = true;
+        saveLastSSID();
+
+        WIFI_LOG("[WiFi] Portal connection test succeeded!");
+        WIFI_LOG_VAL("[WiFi] SSID      : ", _wifi1.ssid);
+        WIFI_LOG_VAL("[WiFi] IP Address: ", _portalConnectIP);
+        WIFI_LOG_VAL("[WiFi] Gateway   : ", _portalConnectGateway);
+        WIFI_LOG_VAL("[WiFi] RSSI      : ", _portalConnectRSSI);
+
+        _portalConnectState    = PORTAL_CONN_CONNECTED;
+        _portalStatusDelivered = false;
+        _restartPending        = true;
+        _restartTime           = millis();
+        return;
+    }
+
+    unsigned long elapsed = millis() - _portalConnectStart;
+    const char* failReason = nullptr;
+
+    if (elapsed >= 3000UL)
+    {
+#if defined(ARDUINO_ESP8266_MAJOR) && ARDUINO_ESP8266_MAJOR >= 3
+        if (st == WL_WRONG_PASSWORD)
+            failReason = "Wrong WiFi password";
+        else
+#endif
+        if (st == WL_NO_SSID_AVAIL)
+            failReason = "Network not found";
+        else if (st == WL_CONNECT_FAILED)
+            failReason = "Wrong password or connection failed";
+    }
+
+    if (!failReason && elapsed >= WIFI_PORTAL_CONNECT_TIMEOUT_MS)
+    {
+        failReason = (st == WL_CONNECTED)
+                   ? "Connected, but DHCP IP failed"
+                   : "Connection timed out";
+    }
+
+    if (failReason)
+    {
+        strlcpy(_portalFailReason, failReason, sizeof(_portalFailReason));
+        WiFi.disconnect(false);   // keep SoftAP active
+        _portalConnectState = PORTAL_CONN_FAILED;
+        WIFI_LOG_VAL("[WiFi] Portal connection test failed: ", _portalFailReason);
+    }
+}
+
+// ─────────────────────────────────────────────────────────────
+//  handlePortalStatus()
+//  GET /status - JSON status for live connecting / IP screen
+// ─────────────────────────────────────────────────────────────
+
+void SmartWiFiManager::handlePortalStatus()
+{
+#if ARDUINOJSON_VERSION_MAJOR >= 7
+    JsonDocument doc;
+#else
+    StaticJsonDocument<256> doc;
+#endif
+
+    switch (_portalConnectState)
+    {
+        case PORTAL_CONN_CONNECTING:
+            doc["state"] = "connecting";
+            doc["ssid"]  = _wifi1.ssid;
+            break;
+
+        case PORTAL_CONN_CONNECTED:
+        {
+            // Start the 8-second display countdown once browser actually sees the IP
+            if (!_portalStatusDelivered)
+            {
+                _portalStatusDelivered = true;
+                _restartTime           = millis();
+            }
+
+            unsigned long elapsed = millis() - _restartTime;
+            unsigned long remMs   = (elapsed < WIFI_PORTAL_IP_DISPLAY_MS)
+                                  ? (WIFI_PORTAL_IP_DISPLAY_MS - elapsed)
+                                  : 0;
+            unsigned long remSec  = (remMs + 999UL) / 1000UL;
+
+            doc["state"]   = "connected";
+            doc["ssid"]    = _wifi1.ssid;
+            doc["ip"]      = _portalConnectIP;
+            doc["gateway"] = _portalConnectGateway;
+            doc["rssi"]    = _portalConnectRSSI;
+            doc["restart"] = remSec;
+            break;
+        }
+
+        case PORTAL_CONN_FAILED:
+            doc["state"]  = "failed";
+            doc["ssid"]   = _wifi1.ssid;
+            doc["reason"] = _portalFailReason;
+            break;
+
+        default:
+            doc["state"] = "idle";
+            break;
+    }
+
+    String json;
+    serializeJson(doc, json);
+    _server.sendHeader("Cache-Control", "no-store");
+    _server.send(200, "application/json", json);
+}
+
+// ─────────────────────────────────────────────────────────────
+//  handleRestart()
+//  POST /restart - keep saved credentials and reboot
+// ─────────────────────────────────────────────────────────────
+
+void SmartWiFiManager::handleRestart()
+{
+    WIFI_LOG("[WiFi] Manual restart requested from portal");
+    _portalConnectState = PORTAL_CONN_IDLE;
+    _restartPending     = true;
+    _restartTime        = millis();
+
+    _server.send(200, "text/html",
+        PortalPages::buildSuccessPage(String(_wifi1.ssid), ""));
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -830,7 +1160,10 @@ void SmartWiFiManager::handleNotFound()
 {
     // Redirect all unknown requests to portal page
     // This makes iOS and Android open the portal automatically
-    _server.sendHeader("Location", "http://192.168.4.1/", true);
+    String redirectUrl = F("http://");
+    redirectUrl += WiFi.softAPIP().toString();
+    redirectUrl += F("/");
+    _server.sendHeader("Location", redirectUrl, true);
     _server.send(302, "text/plain", "");
 }
 
@@ -862,6 +1195,11 @@ bool SmartWiFiManager::loadCredentials()
 {
     WIFI_LOG("[WiFi] Reading config file...");
 
+    _hasWifi1 = false;
+    _hasWifi2 = false;
+    memset(&_wifi1, 0, sizeof(_wifi1));
+    memset(&_wifi2, 0, sizeof(_wifi2));
+
     if (!LittleFS.exists(WIFI_CONFIG_FILE))
     {
         WIFI_LOG("[WiFi] Config file not found");
@@ -875,7 +1213,11 @@ bool SmartWiFiManager::loadCredentials()
         return false;
     }
 
+#if ARDUINOJSON_VERSION_MAJOR >= 7
+    JsonDocument doc;
+#else
     StaticJsonDocument<1024> doc;
+#endif
     DeserializationError err = deserializeJson(doc, file);
     file.close();
 
@@ -934,7 +1276,11 @@ bool SmartWiFiManager::saveCredentials()
         return false;
     }
 
+#if ARDUINOJSON_VERSION_MAJOR >= 7
+    JsonDocument doc;
+#else
     StaticJsonDocument<1024> doc;
+#endif
     doc["wifi1_ssid"] = _wifi1.ssid;
     doc["wifi1_pass"] = _wifi1.password;
     doc["wifi2_ssid"] = _wifi2.ssid;
@@ -989,7 +1335,11 @@ bool SmartWiFiManager::loadLastSSID()
     File file = LittleFS.open(WIFI_LAST_FILE, "r");
     if (!file) return false;
 
+#if ARDUINOJSON_VERSION_MAJOR >= 7
+    JsonDocument doc;
+#else
     StaticJsonDocument<128> doc;
+#endif
     DeserializationError err = deserializeJson(doc, file);
     file.close();
 
@@ -1029,7 +1379,11 @@ bool SmartWiFiManager::saveLastSSID()
     File file = LittleFS.open(WIFI_LAST_FILE, "w");
     if (!file) return false;
 
+#if ARDUINOJSON_VERSION_MAJOR >= 7
+    JsonDocument doc;
+#else
     StaticJsonDocument<128> doc;
+#endif
     doc["last_ssid"] = _lastSSID;
 
     size_t written = serializeJson(doc, file);
@@ -1117,8 +1471,8 @@ String SmartWiFiManager::getUptime() const
     s %= 60;
     m %= 60;
 
-    // Format HH:MM:SS
-    char buf[9];
+    // Format HH:MM:SS (supports >99 hours without truncation)
+    char buf[16];
     snprintf(buf, sizeof(buf), "%02lu:%02lu:%02lu", h, m, s);
     return String(buf);
 }
@@ -1142,6 +1496,8 @@ void SmartWiFiManager::openPortal()
 {
     WIFI_LOG("[WiFi] openPortal() called - clearing credentials...");
 
+    stopPortal();
+
     // Mount filesystem if needed
     if (!LittleFS.begin())
     {
@@ -1164,6 +1520,7 @@ void SmartWiFiManager::openPortal()
     }
 
     WIFI_LOG("[WiFi] Restarting - portal will open on boot...");
+    Serial.flush();
     delay(200);
     ESP.restart();
 }
@@ -1227,12 +1584,12 @@ bool SmartWiFiManager::validateSSID(const char* ssid)
 
 String SmartWiFiManager::_getDeviceName() const
 {
-    String name = F(DEVICE_NAME);
-    name += "-";
-    // Chip ID in uppercase HEX - only the ID part is uppercase
-    String chipId = String(ESP.getChipId(), HEX);
-    chipId.toUpperCase();
-    name += chipId;
+    char chipBuf[7];
+    snprintf(chipBuf, sizeof(chipBuf), "%06X", ESP.getChipId());
+
+    String name(_deviceName);
+    name += '-';
+    name += chipBuf;
     return name;
 }
 
@@ -1244,11 +1601,9 @@ void SmartWiFiManager::_printBanner() const
 {
     Serial.println();
     Serial.println(F("========================================"));
-    Serial.println(F("  SmartIoT Core - WiFi Manager v1.0"));
+    Serial.println(F("  SmartIoT Core - WiFi Manager v1.0.1"));
     Serial.print(F("  Device : "));
-    Serial.print(F(DEVICE_NAME));
-    Serial.print(F("-"));
-    Serial.println(ESP.getChipId(), HEX);
+    Serial.println(_getDeviceName());
     Serial.print(F("  MAC    : "));
     Serial.println(WiFi.macAddress());
     Serial.println(F("========================================"));
