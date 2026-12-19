@@ -2,8 +2,8 @@
  * ============================================================
  *  SmartIoT Core - WiFi Manager
  *  File    : SmartWiFiManager.cpp
- *  Version : 1.0.1
- *  Target  : ESP8266 (Wemos D1 Mini) / Arduino Framework
+ *  Version : 1.1.0
+ *  Target  : ESP8266 & ESP32 / Arduino Framework
  * ============================================================
  */
 
@@ -40,6 +40,7 @@ SmartWiFiManager::SmartWiFiManager()
     , _reconnectCount(0)
     , _server(80)
     , _portalStarted(false)
+    , _routesRegistered(false)
     , _restartPending(false)
     , _portalWifiConnected(false)
     , _restartTime(0)
@@ -52,6 +53,7 @@ SmartWiFiManager::SmartWiFiManager()
     , _hasWifi1(false)
     , _hasWifi2(false)
     , _hasLastSSID(false)
+    , _fsMounted(false)
     , _lastUpdateTime(0)
     , _lastReconnectTime(0)
     , _lastInternetCheckTime(0)
@@ -181,7 +183,11 @@ void SmartWiFiManager::handleBoot()
     WiFi.persistent(false);
     WIFI_LOG("[WiFi] SDK auto-save: Disabled");
 
+#if defined(ESP32)
+    WiFi.disconnect(false, true);   // keep WIFI_STA active, erase saved AP
+#else
     WiFi.disconnect(true);
+#endif
     WIFI_LOG("[WiFi] SDK credentials: Cleared");
 
     WIFI_LOG("[WiFi] WiFi stack ready");
@@ -208,6 +214,7 @@ void SmartWiFiManager::handleLoadSettings()
             setState(WIFI_PORTAL);
             return;
         }
+        _fsMounted = true;
         WIFI_LOG("[WiFi] Filesystem formatted OK");
     }
 
@@ -494,11 +501,15 @@ void SmartWiFiManager::startConnection(const char* ssid, const char* password)
     Serial.print(F("[WiFi] Connecting to: "));
     Serial.println(ssid);
 
-    // disconnect(true) clears SDK internal cache
-    // This prevents WL_CONNECTED being returned from stale cached state
-    // Without this, runtime reconnect gets fake WL_CONNECTED immediately
-    // with no real DHCP and RSSI=31
+    // Clear previous STA session before starting a fresh attempt
+#if defined(ESP32)
+    WiFi.mode(WIFI_STA);
+    WiFi.disconnect(false);         // keep STA radio started on ESP32
+#else
+    // disconnect(true) clears ESP8266 SDK internal cache
+    // Without this, runtime reconnect can get fake WL_CONNECTED with RSSI=31
     WiFi.disconnect(true);
+#endif
 
     WiFi.begin(ssid, password);
 
@@ -561,7 +572,11 @@ bool SmartWiFiManager::checkConnection()
     // The state-level timeout must continue counting toward expiry
     // so that WiFi2 eventually gets tried
     WIFI_LOG("[WiFi] DHCP failed - disconnecting and retrying...");
+#if defined(ESP32)
+    WiFi.disconnect(false);
+#else
     WiFi.disconnect(true);   // clear SDK cache on retry too
+#endif
 
     _waitingForIP       = false;
     _connectBeginCalled = false;
@@ -754,6 +769,10 @@ void SmartWiFiManager::startPortal()
     // Start SoftAP - open network, no password
     WiFi.mode(WIFI_AP_STA);
     WiFi.softAP(apName.c_str());
+#if defined(ESP32)
+    // Allow ESP32 LwIP SoftAP interface to assign 192.168.4.1 before DNS starts
+    delay(100);
+#endif
 
     IPAddress apIP = WiFi.softAPIP();
 
@@ -769,14 +788,18 @@ void SmartWiFiManager::startPortal()
     _dnsServer.setErrorReplyCode(DNSReplyCode::NoError);
     _dnsServer.start(53, "*", apIP);
 
-    // Register web server routes
-    _server.on("/",            [this]() { handleRoot(); });
-    _server.on("/save",        [this]() { handleSave(); });
-    _server.on("/scan",        [this]() { handleScan(); });
-    _server.on("/status",      [this]() { handlePortalStatus(); });
-    _server.on("/restart",     [this]() { handleRestart(); });
-    _server.on("/favicon.ico", [this]() { _server.send(204, "text/plain", ""); });
-    _server.onNotFound(        [this]() { handleNotFound(); });
+    // Register web server routes once (avoids duplicate handlers across restarts)
+    if (!_routesRegistered)
+    {
+        _server.on("/",            [this]() { handleRoot(); });
+        _server.on("/save",        [this]() { handleSave(); });
+        _server.on("/scan",        [this]() { handleScan(); });
+        _server.on("/status",      [this]() { handlePortalStatus(); });
+        _server.on("/restart",     [this]() { handleRestart(); });
+        _server.on("/favicon.ico", [this]() { _server.send(204, "text/plain", ""); });
+        _server.onNotFound(        [this]() { handleNotFound(); });
+        _routesRegistered = true;
+    }
 
     _server.begin();
     WIFI_LOG("[WiFi] Web server & DNS started");
@@ -1047,7 +1070,7 @@ void SmartWiFiManager::processPortalConnect()
 
     if (elapsed >= 3000UL)
     {
-#if defined(ARDUINO_ESP8266_MAJOR) && ARDUINO_ESP8266_MAJOR >= 3
+#if defined(ESP8266) && defined(ARDUINO_ESP8266_MAJOR) && ARDUINO_ESP8266_MAJOR >= 3
         if (st == WL_WRONG_PASSWORD)
             failReason = "Wrong WiFi password";
         else
@@ -1176,12 +1199,15 @@ void SmartWiFiManager::handleNotFound()
 
 bool SmartWiFiManager::mountFilesystem()
 {
+    if (_fsMounted) return true;
+
     WIFI_LOG("[WiFi] Mounting filesystem...");
     if (!LittleFS.begin())
     {
         WIFI_LOG("[WiFi] Filesystem mount failed");
         return false;
     }
+    _fsMounted = true;
     WIFI_LOG("[WiFi] Filesystem mounted OK");
     return true;
 }
@@ -1451,7 +1477,26 @@ String SmartWiFiManager::getGateway() const
 
 String SmartWiFiManager::getMAC() const
 {
+#if defined(ESP32)
+    String macStr = WiFi.macAddress();
+    // Before WiFi.mode() is called on ESP32, WiFi.macAddress() can return 00:00:00:00:00:00
+    if (macStr.length() == 0 || macStr.startsWith(F("00:00:00")))
+    {
+        uint64_t mac = ESP.getEfuseMac();
+        char buf[18];
+        snprintf(buf, sizeof(buf), "%02X:%02X:%02X:%02X:%02X:%02X",
+                 (unsigned int)(mac & 0xFF),
+                 (unsigned int)((mac >> 8) & 0xFF),
+                 (unsigned int)((mac >> 16) & 0xFF),
+                 (unsigned int)((mac >> 24) & 0xFF),
+                 (unsigned int)((mac >> 32) & 0xFF),
+                 (unsigned int)((mac >> 40) & 0xFF));
+        return String(buf);
+    }
+    return macStr;
+#else
     return WiFi.macAddress();
+#endif
 }
 
 int32_t SmartWiFiManager::getRSSI() const
@@ -1499,7 +1544,7 @@ void SmartWiFiManager::openPortal()
     stopPortal();
 
     // Mount filesystem if needed
-    if (!LittleFS.begin())
+    if (!mountFilesystem())
     {
         WIFI_LOG("[WiFi] Filesystem mount failed in openPortal()");
     }
@@ -1578,6 +1623,23 @@ bool SmartWiFiManager::validateSSID(const char* ssid)
 }
 
 // ─────────────────────────────────────────────────────────────
+//  _getChipId()
+//  Returns 24-bit chip ID matching last 3 bytes of MAC address
+// ─────────────────────────────────────────────────────────────
+
+uint32_t SmartWiFiManager::_getChipId() const
+{
+#if defined(ESP32)
+    uint64_t mac = ESP.getEfuseMac();
+    return ((uint32_t)((mac >> 24) & 0xFF) << 16) |
+           ((uint32_t)((mac >> 32) & 0xFF) <<  8) |
+           ((uint32_t)((mac >> 40) & 0xFF));
+#else
+    return (uint32_t)(ESP.getChipId() & 0xFFFFFF);
+#endif
+}
+
+// ─────────────────────────────────────────────────────────────
 //  _getDeviceName()
 //  Returns DEVICE_NAME-CHIPID  e.g. SmartIoT-FED282
 // ─────────────────────────────────────────────────────────────
@@ -1585,7 +1647,7 @@ bool SmartWiFiManager::validateSSID(const char* ssid)
 String SmartWiFiManager::_getDeviceName() const
 {
     char chipBuf[7];
-    snprintf(chipBuf, sizeof(chipBuf), "%06X", ESP.getChipId());
+    snprintf(chipBuf, sizeof(chipBuf), "%06X", (unsigned int)_getChipId());
 
     String name(_deviceName);
     name += '-';
@@ -1601,11 +1663,16 @@ void SmartWiFiManager::_printBanner() const
 {
     Serial.println();
     Serial.println(F("========================================"));
-    Serial.println(F("  SmartIoT Core - WiFi Manager v1.0.1"));
+    Serial.println(F("  SmartIoT Core - WiFi Manager v1.1.0"));
+#if defined(ESP32)
+    Serial.println(F("  Board  : ESP32"));
+#else
+    Serial.println(F("  Board  : ESP8266"));
+#endif
     Serial.print(F("  Device : "));
     Serial.println(_getDeviceName());
     Serial.print(F("  MAC    : "));
-    Serial.println(WiFi.macAddress());
+    Serial.println(getMAC());
     Serial.println(F("========================================"));
     Serial.println();
 }

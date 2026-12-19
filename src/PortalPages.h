@@ -2,8 +2,8 @@
  * ============================================================
  *  SmartIoT Core -- WiFi Manager
  *  File    : PortalPages.h
- *  Version : 1.0.0
- *  Target  : ESP8266 / Arduino Framework
+ *  Version : 1.1.0
+ *  Target  : ESP8266 & ESP32 / Arduino Framework
  * ============================================================
  *
  *  Purpose:
@@ -56,7 +56,7 @@ namespace PortalPages
      *  buildConnectingPage()
      *
      *  Returns the Tasmota-style live connecting page shown after /save.
-     *  Polls /status until ESP8266 connects and displays the assigned IP,
+     *  Polls /status until device connects and displays the assigned IP,
      *  gateway, RSSI, copy/open link, or failure reason with retry option.
      *
      *  @param ssid  The saved WiFi1 SSID being tested

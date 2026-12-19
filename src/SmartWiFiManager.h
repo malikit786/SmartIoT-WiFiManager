@@ -2,8 +2,8 @@
  * ============================================================
  *  SmartIoT Core — WiFi Manager
  *  File    : SmartWiFiManager.h
- *  Version : 1.0.0-phase3
- *  Target  : ESP8266 (Wemos D1 Mini) / Arduino Framework
+ *  Version : 1.1.0
+ *  Target  : ESP8266 & ESP32 / Arduino Framework
  * ============================================================
  *
  *  Philosophy:
@@ -23,8 +23,17 @@
 #pragma once
 
 #include <Arduino.h>
-#include <ESP8266WiFi.h>
-#include <ESP8266WebServer.h>
+#if defined(ESP32)
+  #include <WiFi.h>
+  #include <WebServer.h>
+  using SmartWebServer = WebServer;
+#elif defined(ESP8266)
+  #include <ESP8266WiFi.h>
+  #include <ESP8266WebServer.h>
+  using SmartWebServer = ESP8266WebServer;
+#else
+  #error "SmartIoT-WiFiManager supports ESP8266 and ESP32 only."
+#endif
 #include <DNSServer.h>
 #include <LittleFS.h>
 #include <functional>
@@ -148,7 +157,7 @@ public:
 
     /**
      *  isWiFiConnected()
-     *  Returns true when ESP8266 has a valid IP address.
+     *  Returns true when device has a valid IP address.
      *  Local LAN communication is available.
      *  Use this before any local network operation.
      */
@@ -323,9 +332,10 @@ private:
     std::function<void()> _onPortalStopCb;
 
     // ── Portal ───────────────────────────────────────────────
-    ESP8266WebServer   _server;                ///< Web server on port 80
+    SmartWebServer     _server;                ///< Web server on port 80
     DNSServer          _dnsServer;             ///< Captive portal DNS server (port 53)
     bool               _portalStarted;         ///< SoftAP + server running
+    bool               _routesRegistered;      ///< Web server routes registered once
     bool               _restartPending;        ///< Waiting to restart
     bool               _portalWifiConnected;   ///< WiFi connected while portal active
     unsigned long      _restartTime;           ///< When restart timer started
@@ -361,6 +371,7 @@ private:
     bool            _hasLastSSID;
 
     // ── Filesystem ───────────────────────────────────────────
+    bool _fsMounted;
     bool mountFilesystem();
     bool loadCredentials();
     bool loadLastSSID();
@@ -376,11 +387,12 @@ private:
     unsigned long _lastScanTime;
     unsigned long _stateEnteredTime;
 
-    // ── Serial helpers ───────────────────────────────────────
+    // ── Serial & Identity helpers ────────────────────────────
     void _printUptime()            const;
     void _printBanner()            const;
     void _printCredentialStatus()  const;
     void _maskPassword(const char* pass, char* masked, size_t len) const;
+    uint32_t _getChipId()          const;
     String _getDeviceName()        const;
 };
 

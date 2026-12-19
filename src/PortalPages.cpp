@@ -2,8 +2,8 @@
  * ============================================================
  *  SmartIoT Core -- WiFi Manager
  *  File    : PortalPages.cpp
- *  Version : 1.0.0
- *  Target  : ESP8266 / Arduino Framework
+ *  Version : 1.1.0
+ *  Target  : ESP8266 & ESP32 / Arduino Framework
  * ============================================================
  *
  *  Contains ALL HTML for the captive portal.
@@ -19,7 +19,13 @@
  */
 
 #include "PortalPages.h"
-#include <ESP8266WiFi.h>
+#if defined(ESP32)
+  #include <WiFi.h>
+  #define SMARTWIFI_ENC_OPEN WIFI_AUTH_OPEN
+#else
+  #include <ESP8266WiFi.h>
+  #define SMARTWIFI_ENC_OPEN ENC_TYPE_NONE
+#endif
 
 // ─────────────────────────────────────────────────────────────
 //  PROGMEM HTML Sections
@@ -603,7 +609,7 @@ String PortalPages::buildScanResults(int n)
         seenSSIDs[seenCount++] = ssid;
 
         int32_t rssi    = WiFi.RSSI(best);
-        bool    secured = (WiFi.encryptionType(best) != ENC_TYPE_NONE);
+        bool    secured = (WiFi.encryptionType(best) != SMARTWIFI_ENC_OPEN);
 
         // Signal bars — CSS based
         int bars = 1;

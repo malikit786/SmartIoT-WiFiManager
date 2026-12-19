@@ -3,22 +3,27 @@
  *  SmartIoT Core - WiFi Manager
  *  Example : BasicUsage
  *  File    : BasicUsage.ino
- *  Version : 1.0.0
- *  Target  : ESP8266 - Wemos D1 Mini
+ *  Version : 1.1.0
+ *  Target  : ESP8266 (Wemos D1 Mini) & ESP32 (DevKit / S2 / S3 / C3)
  * ============================================================
  *
- *  Arduino IDE Settings:
+ *  Arduino IDE Settings (ESP8266):
  *    Board       : LOLIN(WEMOS) D1 R2 & mini
  *    Flash Size  : 4MB (FS:2MB OTA:~1019KB)
  *    CPU Speed   : 80 MHz
  *    Upload Speed: 921600
  *
+ *  Arduino IDE Settings (ESP32):
+ *    Board           : ESP32 Dev Module (or your ESP32 board)
+ *    Partition Scheme: Default 4MB with spiffs (1.2MB APP/1.5MB SPIFFS)
+ *    Upload Speed    : 921600
+ *
  *  How it works:
  *    1. First boot  -> Captive portal opens (SmartIoT-XXXXXX)
- *    2. Connect phone to that network
- *    3. Open 192.168.4.1 -> Enter WiFi credentials
- *    4. Device saves credentials and connects automatically
- *    5. All future boots -> connects to saved network
+ *    2. Connect phone to that network (portal pops up automatically)
+ *    3. Or open 192.168.4.1 -> Enter WiFi credentials
+ *    4. Device tests WiFi, shows assigned IP address, then restarts
+ *    5. All future boots -> connects automatically to saved network
  *
  *  On demand portal:
  *    Call SmartWiFi.openPortal() from anywhere
@@ -38,8 +43,25 @@
 //  Use callbacks below to coordinate with portal
 // ─────────────────────────────────────────────────────────────
 
-// #include <ESP8266WebServer.h>
-// ESP8266WebServer myServer(80);
+// #if defined(ESP32)
+//   #include <WebServer.h>
+//   WebServer myServer(80);
+// #else
+//   #include <ESP8266WebServer.h>
+//   ESP8266WebServer myServer(80);
+// #endif
+
+// Onboard LED pin & polarity (ESP8266 = active LOW, ESP32 = usually active HIGH)
+#ifndef LED_BUILTIN
+  #define LED_BUILTIN 2
+#endif
+#if defined(ESP8266)
+  #define LED_ON  LOW
+  #define LED_OFF HIGH
+#else
+  #define LED_ON  HIGH
+  #define LED_OFF LOW
+#endif
 
 // ─────────────────────────────────────────────────────────────
 //  Timing
@@ -58,7 +80,7 @@ static bool                ledState            = false;
 void setup()
 {
     pinMode(LED_BUILTIN, OUTPUT);
-    digitalWrite(LED_BUILTIN, HIGH);   // OFF — active LOW on ESP8266
+    digitalWrite(LED_BUILTIN, LED_OFF);
 
     // Register callbacks BEFORE begin() — no events missed
     SmartWiFi.onConnect([]() {
@@ -140,6 +162,6 @@ void loop()
     {
         lastBlinkTime = now;
         ledState = !ledState;
-        digitalWrite(LED_BUILTIN, ledState ? LOW : HIGH);
+        digitalWrite(LED_BUILTIN, ledState ? LED_ON : LED_OFF);
     }
 }
