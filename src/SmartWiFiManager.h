@@ -2,7 +2,7 @@
  * ============================================================
  *  SmartIoT Core — WiFi Manager
  *  File    : SmartWiFiManager.h
- *  Version : 1.1.0
+ *  Version : 1.2.0
  *  Target  : ESP8266 & ESP32 / Arduino Framework
  * ============================================================
  *
@@ -26,10 +26,12 @@
 #if defined(ESP32)
   #include <WiFi.h>
   #include <WebServer.h>
+  #include <ESPmDNS.h>
   using SmartWebServer = WebServer;
 #elif defined(ESP8266)
   #include <ESP8266WiFi.h>
   #include <ESP8266WebServer.h>
+  #include <ESP8266mDNS.h>
   using SmartWebServer = ESP8266WebServer;
 #else
   #error "SmartIoT-WiFiManager supports ESP8266 and ESP32 only."
@@ -99,8 +101,17 @@
 #ifndef WIFI_LAST_FILE
   #define WIFI_LAST_FILE     "/last.json"   ///< Last SSID — written at runtime
 #endif
+#ifndef WIFI_NET_FILE
+  #define WIFI_NET_FILE      "/net.json"    ///< Optional Static IP config
+#endif
+#ifndef WIFI_PARAMS_FILE
+  #define WIFI_PARAMS_FILE   "/params.json" ///< Custom portal parameters
+#endif
+#ifndef WIFI_MAX_PARAMS
+  #define WIFI_MAX_PARAMS    8              ///< Max custom portal parameters
+#endif
 #ifndef WIFI_IP_WAIT_MS
-  #define WIFI_IP_WAIT_MS      8000UL       ///< Wait for DHCP IP after connect
+  #define WIFI_IP_WAIT_MS    8000UL         ///< Wait for DHCP IP after connect
 #endif
 
 // ─────────────────────────────────────────────────────────────
@@ -138,6 +149,25 @@ struct WiFiCredentials
     char password[65];  ///< Max 64 chars + null
 };
 
+struct SmartWiFiParam
+{
+    char    id[25];          ///< Unique key (max 24 chars + null)
+    char    label[33];       ///< Portal display label (max 32 chars + null)
+    char    value[65];       ///< Current / default value (max 64 chars + null)
+    char    placeholder[33]; ///< Input placeholder hint (max 32 chars + null)
+    uint8_t maxLen;          ///< Max allowed value length (1..64)
+    bool    isPassword;      ///< Render as masked password input with eye toggle
+};
+
+struct StaticIPConfig
+{
+    bool      enabled;
+    IPAddress ip;
+    IPAddress gateway;
+    IPAddress subnet;
+    IPAddress dns;
+};
+
 // ─────────────────────────────────────────────────────────────
 //  SmartWiFiManager
 // ─────────────────────────────────────────────────────────────
@@ -173,8 +203,85 @@ public:
     /** setDebug() — enable/disable Serial debug logs (default: true) */
     void setDebug(bool enabled);
 
-    /** clearCredentials() — erase saved /wifi.json and /last.json without rebooting */
+    // ── Custom Portal Parameters ─────────────────────────────
+
+    /**
+     *  addParameter() — register a custom field shown in the setup portal.
+     *  Values persist in /params.json across reboots (separate from /wifi.json).
+     *  Call BEFORE begin().
+     *
+     *  @param id           Unique key (alphanumeric / underscore, max 24 chars)
+     *  @param label        Label displayed above input in portal
+     *  @param defaultValue Initial value if not yet saved
+     *  @param maxLen       Max allowed characters (1..64)
+     *  @param placeholder  Optional input hint text
+     *  @param isPassword   true to mask input with show/hide toggle
+     *  @return true if added (or updated), false if invalid or list full
+     */
+    bool addParameter(const char* id,
+                      const char* label,
+                      const char* defaultValue = "",
+                      uint8_t maxLen = 64,
+                      const char* placeholder = "",
+                      bool isPassword = false);
+
+    /** getParameter() — returns current saved/default value for id, or "" */
+    String getParameter(const char* id) const;
+
+    /** setParameter() — updates value in memory and saves /params.json */
+    bool setParameter(const char* id, const char* value);
+
+    /** getParameterCount() — number of registered custom parameters */
+    uint8_t getParameterCount() const;
+
+    /** clearParameters() — deletes /params.json from LittleFS */
+    bool clearParameters();
+
+    // ── Static IP Configuration ──────────────────────────────
+
+    /**
+     *  setStaticIP() — configure default static IPv4 settings.
+     *  Users can also configure or toggle Static IP directly in the portal UI.
+     */
+    void setStaticIP(IPAddress ip,
+                     IPAddress gateway,
+                     IPAddress subnet,
+                     IPAddress dns = IPAddress(8, 8, 8, 8));
+
+    /** clearStaticIP() — revert to DHCP and remove /net.json */
+    void clearStaticIP();
+
+    /** isStaticIPEnabled() — true if static IP mode is active */
+    bool isStaticIPEnabled() const;
+
+    // ── mDNS & Hostname ──────────────────────────────────────
+
+    /**
+     *  setHostname() — set network & mDNS hostname (e.g. "kitchen-node").
+     *  Accessible at http://<hostname>.local once connected.
+     *  Defaults to sanitized lowercase DEVICE_NAME-CHIPID.
+     */
+    void setHostname(const char* hostname);
+
+    /** enableMDNS() — enable/disable built-in mDNS responder (default: true) */
+    void enableMDNS(bool enabled);
+
+    /** getHostname() — returns sanitized hostname (without ".local") */
+    String getHostname() const;
+
+    /** isMDNSRunning() — true when mDNS responder is actively announcing */
+    bool isMDNSRunning() const;
+
+    // ── Reset Helpers ────────────────────────────────────────
+
+    /** clearCredentials() — erase /wifi.json and /last.json without rebooting */
     bool clearCredentials();
+
+    /**
+     *  factoryReset() — erase ALL stored files (/wifi.json, /last.json,
+     *  /net.json, /params.json) and restart into the captive portal.
+     */
+    void factoryReset();
 
     /** loop() — call every iteration of main loop() — never blocks */
     void loop();
@@ -372,10 +479,20 @@ private:
     int32_t            _portalConnectRSSI;     ///< Connected RSSI in dBm
     char               _portalFailReason[48];  ///< Failure reason for portal UI
 
-    // ── Device identity & AP config ──────────────────────────
+    // ── Device identity, AP & mDNS config ────────────────────
     char              _deviceName[25];   ///< Portal SSID prefix (max 24 + null)
     char              _apPassword[65];   ///< Optional SoftAP WPA2 password (empty = open)
     bool              _customDeviceName; ///< True if setDeviceName() was called
+    char              _hostname[33];     ///< Sanitized hostname (max 32 + null)
+    bool              _customHostname;   ///< True if setHostname() was called
+    bool              _mdnsEnabled;      ///< True = auto-start mDNS on connect
+    bool              _mdnsRunning;      ///< True while mDNS responder is active
+
+    // ── Custom parameters & Static IP ────────────────────────
+    SmartWiFiParam    _params[WIFI_MAX_PARAMS];
+    uint8_t           _paramCount;
+    StaticIPConfig    _staticIP;
+    bool              _staticConfigApplied;
 
     void startPortal();
     void stopPortal();
@@ -386,6 +503,12 @@ private:
     void handleRestart();
     void handleNotFound();
     void processPortalConnect();
+    void applyHostname();
+    void applyIPConfig();
+    void startMDNS();
+    void stopMDNS();
+    String buildPortalExtraHtml() const;
+    void sanitizeHostname(const char* in, char* out, size_t outLen) const;
 
     // ── Credentials ──────────────────────────────────────────
     WiFiCredentials _wifi1;
@@ -400,10 +523,15 @@ private:
     bool mountFilesystem();
     bool loadCredentials();
     bool loadLastSSID();
+    bool loadNetworkConfig();
+    bool loadParameters();
     bool saveCredentials();
     bool saveLastSSID();
+    bool saveNetworkConfig();
+    bool saveParameters();
     bool verifyFile(const char* path);
     bool validateSSID(const char* ssid);
+    bool validateParamId(const char* id) const;
 
     // ── Timers ───────────────────────────────────────────────
     unsigned long _lastUpdateTime;

@@ -209,16 +209,44 @@ void loop() {
 }
 ```
 
-### D. Securing the Setup Hotspot & Silencing Logs
+### D. Adding Custom Portal Parameters (MQTT, API Key, Device ID)
+Register your own fields before `SmartWiFi.begin()` — they appear automatically in the portal and persist safely in `/params.json`:
+
+```cpp
+void setup() {
+    Serial.begin(115200);
+
+    // addParameter(id, label, defaultValue, maxLen, placeholder, isPassword)
+    SmartWiFi.addParameter("mqtt_host", "MQTT Broker", "broker.hivemq.com", 64, "192.168.1.50");
+    SmartWiFi.addParameter("mqtt_port", "MQTT Port",   "1883",              6,  "1883");
+    SmartWiFi.addParameter("api_token", "API Secret",  "",                  64, "Secret key", true);
+
+    SmartWiFi.onConnect([]() {
+        Serial.println("MQTT Host: " + SmartWiFi.getParameter("mqtt_host"));
+        Serial.println("MQTT Port: " + SmartWiFi.getParameter("mqtt_port"));
+    });
+
+    SmartWiFi.begin();
+}
+```
+
+### E. Using Static IP & mDNS (`http://mydevice.local`)
+- **mDNS is enabled by default!** Once connected, open **`http://<hostname>.local`** in your browser instead of typing an IP address. Set a custom name with `SmartWiFi.setHostname("kitchen-node")`.
+- **Static IP:** In the setup portal, check **"Use Static IP (Optional)"** to enter IP, Gateway, Subnet Mask, and DNS — or set a default in code via `SmartWiFi.setStaticIP(ip, gw, subnet, dns)`.
+
+### F. Securing the Setup Hotspot, Factory Reset & Silencing Logs
 ```cpp
 void setup() {
     SmartWiFi.setDeviceName("GardenPump");   // Hotspot: GardenPump-XXXXXX
+    SmartWiFi.setHostname("garden-pump");    // mDNS: http://garden-pump.local
     SmartWiFi.setAPPassword("setup1234");    // WPA2 password (8-63 characters)
     SmartWiFi.setPortalTimeout(300000UL);    // 5-minute timeout (in ms)
     SmartWiFi.setDebug(false);               // Disable all Serial prints (optional)
     SmartWiFi.begin();
 }
 ```
+- `SmartWiFi.openPortal()` clears only WiFi credentials (keeps your custom parameters pre-filled).
+- `SmartWiFi.factoryReset()` wipes **everything** (WiFi, Static IP, and Custom Parameters) and restarts into the portal.
 
 ---
 

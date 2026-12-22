@@ -2,7 +2,7 @@
  * ============================================================
  *  SmartIoT Core - WiFi Manager
  *  File    : SmartWiFiManager.cpp
- *  Version : 1.1.0
+ *  Version : 1.2.0
  *  Target  : ESP8266 & ESP32 / Arduino Framework
  * ============================================================
  */
@@ -60,6 +60,11 @@ SmartWiFiManager::SmartWiFiManager()
     , _portalStatusDelivered(false)
     , _portalConnectRSSI(0)
     , _customDeviceName(false)
+    , _customHostname(false)
+    , _mdnsEnabled(true)
+    , _mdnsRunning(false)
+    , _paramCount(0)
+    , _staticConfigApplied(false)
     , _hasWifi1(false)
     , _hasWifi2(false)
     , _hasLastSSID(false)
@@ -73,6 +78,13 @@ SmartWiFiManager::SmartWiFiManager()
     memset(_portalConnectGateway, 0, sizeof(_portalConnectGateway));
     memset(_portalFailReason,     0, sizeof(_portalFailReason));
     memset(_apPassword,           0, sizeof(_apPassword));
+    memset(_hostname,             0, sizeof(_hostname));
+    memset(_params,               0, sizeof(_params));
+    _staticIP.enabled = false;
+    _staticIP.ip      = IPAddress(0, 0, 0, 0);
+    _staticIP.gateway = IPAddress(0, 0, 0, 0);
+    _staticIP.subnet  = IPAddress(255, 255, 255, 0);
+    _staticIP.dns     = IPAddress(8, 8, 8, 8);
     strlcpy(_deviceName, DEVICE_NAME, sizeof(_deviceName));
 }
 
@@ -114,6 +126,288 @@ void SmartWiFiManager::setPortalTimeout(unsigned long timeoutMs)
 void SmartWiFiManager::setDebug(bool enabled)
 {
     _debugEnabled = enabled;
+}
+
+// ─────────────────────────────────────────────────────────────
+//  Custom Portal Parameters API
+// ─────────────────────────────────────────────────────────────
+
+bool SmartWiFiManager::validateParamId(const char* id) const
+{
+    if (!id || id[0] == '\0') return false;
+    size_t len = strlen(id);
+    if (len > 24) return false;
+    for (size_t i = 0; i < len; i++)
+    {
+        char c = id[i];
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '_' || c == '-';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+bool SmartWiFiManager::addParameter(const char* id,
+                                    const char* label,
+                                    const char* defaultValue,
+                                    uint8_t maxLen,
+                                    const char* placeholder,
+                                    bool isPassword)
+{
+    if (!validateParamId(id) || !label || label[0] == '\0') return false;
+
+    if (maxLen == 0 || maxLen > 64) maxLen = 64;
+
+    // Update existing parameter if same id already registered
+    for (uint8_t i = 0; i < _paramCount; i++)
+    {
+        if (strcmp(_params[i].id, id) == 0)
+        {
+            strlcpy(_params[i].label, label, sizeof(_params[i].label));
+            strlcpy(_params[i].value, defaultValue ? defaultValue : "", (size_t)maxLen + 1);
+            strlcpy(_params[i].placeholder, placeholder ? placeholder : "", sizeof(_params[i].placeholder));
+            _params[i].maxLen     = maxLen;
+            _params[i].isPassword = isPassword;
+            return true;
+        }
+    }
+
+    if (_paramCount >= WIFI_MAX_PARAMS)
+    {
+        WIFI_LOG("[WiFi] WARNING: Max custom parameters reached");
+        return false;
+    }
+
+    SmartWiFiParam& p = _params[_paramCount++];
+    memset(&p, 0, sizeof(p));
+    strlcpy(p.id,          id, sizeof(p.id));
+    strlcpy(p.label,       label, sizeof(p.label));
+    strlcpy(p.value,       defaultValue ? defaultValue : "", (size_t)maxLen + 1);
+    strlcpy(p.placeholder, placeholder ? placeholder : "", sizeof(p.placeholder));
+    p.maxLen     = maxLen;
+    p.isPassword = isPassword;
+    return true;
+}
+
+String SmartWiFiManager::getParameter(const char* id) const
+{
+    if (!id || id[0] == '\0') return String("");
+    for (uint8_t i = 0; i < _paramCount; i++)
+    {
+        if (strcmp(_params[i].id, id) == 0)
+            return String(_params[i].value);
+    }
+    return String("");
+}
+
+bool SmartWiFiManager::setParameter(const char* id, const char* value)
+{
+    if (!id || id[0] == '\0') return false;
+    for (uint8_t i = 0; i < _paramCount; i++)
+    {
+        if (strcmp(_params[i].id, id) == 0)
+        {
+            strlcpy(_params[i].value, value ? value : "", (size_t)_params[i].maxLen + 1);
+            if (_fsMounted) saveParameters();
+            return true;
+        }
+    }
+    return false;
+}
+
+uint8_t SmartWiFiManager::getParameterCount() const
+{
+    return _paramCount;
+}
+
+bool SmartWiFiManager::clearParameters()
+{
+    if (!mountFilesystem()) return false;
+    if (LittleFS.exists(WIFI_PARAMS_FILE))
+    {
+        LittleFS.remove(WIFI_PARAMS_FILE);
+        WIFI_LOG("[WiFi] /params.json deleted");
+    }
+    for (uint8_t i = 0; i < _paramCount; i++)
+    {
+        _params[i].value[0] = '\0';
+    }
+    return true;
+}
+
+// ─────────────────────────────────────────────────────────────
+//  Static IP API
+// ─────────────────────────────────────────────────────────────
+
+void SmartWiFiManager::setStaticIP(IPAddress ip,
+                                   IPAddress gateway,
+                                   IPAddress subnet,
+                                   IPAddress dns)
+{
+    _staticIP.enabled = true;
+    _staticIP.ip      = ip;
+    _staticIP.gateway = gateway;
+    _staticIP.subnet  = subnet;
+    _staticIP.dns     = (dns[0] != 0) ? dns : IPAddress(8, 8, 8, 8);
+}
+
+void SmartWiFiManager::clearStaticIP()
+{
+    _staticIP.enabled = false;
+    _staticIP.ip      = IPAddress(0, 0, 0, 0);
+    _staticIP.gateway = IPAddress(0, 0, 0, 0);
+    _staticIP.subnet  = IPAddress(255, 255, 255, 0);
+    _staticIP.dns     = IPAddress(8, 8, 8, 8);
+    if (_fsMounted && LittleFS.exists(WIFI_NET_FILE))
+    {
+        LittleFS.remove(WIFI_NET_FILE);
+        WIFI_LOG("[WiFi] /net.json deleted");
+    }
+}
+
+bool SmartWiFiManager::isStaticIPEnabled() const
+{
+    return _staticIP.enabled;
+}
+
+// ─────────────────────────────────────────────────────────────
+//  mDNS & Hostname API
+// ─────────────────────────────────────────────────────────────
+
+void SmartWiFiManager::sanitizeHostname(const char* in, char* out, size_t outLen) const
+{
+    if (!out || outLen == 0) return;
+    size_t pos = 0;
+    if (in)
+    {
+        for (size_t i = 0; in[i] != '\0' && pos < outLen - 1; i++)
+        {
+            char c = in[i];
+            if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))
+            {
+                out[pos++] = c;
+            }
+            else if ((c == '-' || c == '_' || c == ' ') && pos > 0 && out[pos - 1] != '-')
+            {
+                out[pos++] = '-';
+            }
+        }
+    }
+    // Strip trailing hyphen
+    while (pos > 0 && out[pos - 1] == '-') pos--;
+    out[pos] = '\0';
+
+    if (pos == 0)
+    {
+        strlcpy(out, "smartiot", outLen);
+    }
+}
+
+void SmartWiFiManager::setHostname(const char* hostname)
+{
+    if (!hostname || hostname[0] == '\0') return;
+    sanitizeHostname(hostname, _hostname, sizeof(_hostname));
+    _customHostname = true;
+}
+
+void SmartWiFiManager::enableMDNS(bool enabled)
+{
+    _mdnsEnabled = enabled;
+    if (!enabled) stopMDNS();
+}
+
+String SmartWiFiManager::getHostname() const
+{
+    if (_customHostname && _hostname[0] != '\0')
+        return String(_hostname);
+
+    char buf[33];
+    String dev = _getDeviceName();
+    sanitizeHostname(dev.c_str(), buf, sizeof(buf));
+    return String(buf);
+}
+
+bool SmartWiFiManager::isMDNSRunning() const
+{
+    return _mdnsRunning;
+}
+
+void SmartWiFiManager::applyHostname()
+{
+    String host = getHostname();
+#if defined(ESP32)
+    WiFi.setHostname(host.c_str());
+#else
+    WiFi.hostname(host.c_str());
+#endif
+}
+
+void SmartWiFiManager::applyIPConfig()
+{
+    if (_staticIP.enabled && _staticIP.ip[0] != 0)
+    {
+        WiFi.config(_staticIP.ip, _staticIP.gateway, _staticIP.subnet, _staticIP.dns);
+        _staticConfigApplied = true;
+        WIFI_LOG_VAL("[WiFi] Static IP configured: ", _staticIP.ip.toString().c_str());
+    }
+    else if (_staticConfigApplied)
+    {
+        // Reset stack back to DHCP when switching from static IP to DHCP
+        IPAddress zero(0, 0, 0, 0);
+        WiFi.config(zero, zero, zero);
+        _staticConfigApplied = false;
+        WIFI_LOG("[WiFi] IP mode reset to DHCP");
+    }
+}
+
+void SmartWiFiManager::startMDNS()
+{
+    if (!_mdnsEnabled) return;
+
+    stopMDNS();
+
+    String host = getHostname();
+    if (MDNS.begin(host.c_str()))
+    {
+        MDNS.addService("http", "tcp", 80);
+        _mdnsRunning = true;
+        if (_debugEnabled)
+        {
+            _printUptime();
+            Serial.print(F("[WiFi] mDNS started: http://"));
+            Serial.print(host);
+            Serial.println(F(".local"));
+        }
+    }
+    else
+    {
+        _mdnsRunning = false;
+        WIFI_LOG("[WiFi] mDNS start failed");
+    }
+}
+
+void SmartWiFiManager::stopMDNS()
+{
+    if (!_mdnsRunning) return;
+    MDNS.end();
+    _mdnsRunning = false;
+}
+
+void SmartWiFiManager::factoryReset()
+{
+    WIFI_LOG("[WiFi] factoryReset() called - erasing all saved config...");
+
+    stopMDNS();
+    stopPortal();
+    clearCredentials();
+    clearStaticIP();
+    clearParameters();
+
+    WIFI_LOG("[WiFi] Restarting into clean setup portal...");
+    if (_debugEnabled) Serial.flush();
+    delay(200);
+    ESP.restart();
 }
 
 bool SmartWiFiManager::clearCredentials()
@@ -288,6 +582,11 @@ void SmartWiFiManager::handleLoadSettings()
         _fsMounted = true;
         WIFI_LOG("[WiFi] Filesystem formatted OK");
     }
+
+    // Always load saved custom parameters & network settings first
+    // so they pre-fill in the portal even when WiFi credentials are absent
+    loadParameters();
+    loadNetworkConfig();
 
     if (!loadCredentials())
     {
@@ -500,6 +799,14 @@ void SmartWiFiManager::handleConnected()
         return;
     }
 
+    // ── Service mDNS on ESP8266 ──────────────────────────────
+#if defined(ESP8266)
+    if (_mdnsRunning)
+    {
+        MDNS.update();
+    }
+#endif
+
     // ── Monitor connection health ────────────────────────────
     if (WiFi.status() != WL_CONNECTED)
     {
@@ -528,6 +835,8 @@ void SmartWiFiManager::handleDisconnected()
         _wifiConnected      = false;
         _wifiConnectedSince = 0;
         _dotPrintTime       = millis();
+
+        stopMDNS();
 
         // Fire disconnect callback
         if (_onDisconnectCb) _onDisconnectCb();
@@ -579,6 +888,10 @@ void SmartWiFiManager::startConnection(const char* ssid, const char* password)
     // Without this, runtime reconnect can get fake WL_CONNECTED with RSSI=31
     WiFi.disconnect(true);
 #endif
+
+    // Apply hostname and Static IP / DHCP config before associating
+    applyHostname();
+    applyIPConfig();
 
     // Pass nullptr for open networks (required for reliable open-AP connect on ESP32)
     const char* passArg = (password && password[0] != '\0') ? password : nullptr;
@@ -676,6 +989,9 @@ void SmartWiFiManager::onConnected()
     _wifiConnected      = true;
     _wifiConnectedSince = millis();
 
+    // Start mDNS responder (http://<hostname>.local)
+    startMDNS();
+
     // Fire connect callback
     if (_onConnectCb) _onConnectCb();
 
@@ -697,6 +1013,7 @@ void SmartWiFiManager::printConnectionInfo()
 {
     WIFI_LOG_VAL("[WiFi] Connected: ",    WiFi.SSID().c_str());
     WIFI_LOG_VAL("[WiFi] IP Address: ",   WiFi.localIP().toString().c_str());
+    WIFI_LOG_VAL("[WiFi] IP Mode: ",      _staticIP.enabled ? "Static" : "DHCP");
     WIFI_LOG_VAL("[WiFi] Gateway: ",      WiFi.gatewayIP().toString().c_str());
     WIFI_LOG_VAL("[WiFi] RSSI: ",         WiFi.RSSI());
     WIFI_LOG_VAL("[WiFi] Reconnects: ",   _reconnectCount);
@@ -907,6 +1224,38 @@ void SmartWiFiManager::stopPortal()
 //  GET / - serve configuration page
 // ─────────────────────────────────────────────────────────────
 
+String SmartWiFiManager::buildPortalExtraHtml() const
+{
+    String html;
+    html.reserve(512 + _paramCount * 220);
+
+    // Custom application parameters (only rendered if user registered any)
+    if (_paramCount > 0)
+    {
+        html += F("<h2>Device Configuration</h2>");
+        for (uint8_t i = 0; i < _paramCount; i++)
+        {
+            html += PortalPages::buildCustomParamField(
+                _params[i].id,
+                _params[i].label,
+                _params[i].value,
+                _params[i].placeholder,
+                _params[i].maxLen,
+                _params[i].isPassword
+            );
+        }
+    }
+
+    // Optional collapsible Static IP section
+    String ipStr = (_staticIP.ip[0] != 0) ? _staticIP.ip.toString() : String("");
+    String gwStr = (_staticIP.gateway[0] != 0) ? _staticIP.gateway.toString() : String("");
+    String snStr = (_staticIP.subnet[0] != 0) ? _staticIP.subnet.toString() : String("255.255.255.0");
+    String dnStr = (_staticIP.dns[0] != 0) ? _staticIP.dns.toString() : String("8.8.8.8");
+
+    html += PortalPages::buildStaticIPSection(_staticIP.enabled, ipStr, gwStr, snStr, dnStr);
+    return html;
+}
+
 void SmartWiFiManager::handleRoot()
 {
     WIFI_LOG("[WiFi] Client connected to portal");
@@ -924,7 +1273,7 @@ void SmartWiFiManager::handleRoot()
     }
 
     _server.send(200, "text/html",
-        PortalPages::buildPortalPage(_getDeviceName(), ""));
+        PortalPages::buildPortalPage(_getDeviceName(), "", buildPortalExtraHtml()));
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -1023,6 +1372,32 @@ void SmartWiFiManager::handleSave()
         return;
     }
 
+    // Validate optional Static IP fields before writing anything
+    bool useStatic = (_server.arg("use_static") == "1");
+    IPAddress sip, sgw, ssn, sdns;
+    if (useStatic)
+    {
+        String sIpStr  = _server.arg("static_ip");  sIpStr.trim();
+        String sGwStr  = _server.arg("static_gw");  sGwStr.trim();
+        String sSnStr  = _server.arg("static_sn");  sSnStr.trim();
+        String sDnsStr = _server.arg("static_dns"); sDnsStr.trim();
+        if (sDnsStr.length() == 0) sDnsStr = F("8.8.8.8");
+
+        if (!sip.fromString(sIpStr) || !sgw.fromString(sGwStr) ||
+            !ssn.fromString(sSnStr) || !sdns.fromString(sDnsStr) ||
+            sip[0] == 0)
+        {
+            WIFI_LOG("[WiFi] Save rejected - invalid Static IP configuration");
+            _server.send(400, "text/html",
+                "<!DOCTYPE html><html><body style='font-family:Arial;background:#1a1a2e;"
+                "color:#eee;text-align:center;padding:30px;'>"
+                "<h2 style='color:#e94560;'>Invalid Static IP Address</h2>"
+                "<p>Please check Static IP, Gateway, Subnet Mask, and DNS Server.</p>"
+                "<a href='/' style='color:#0f9b8e;'>Go Back</a></body></html>");
+            return;
+        }
+    }
+
     // Store WiFi1
     strlcpy(_wifi1.ssid,     w1ssid.c_str(), sizeof(_wifi1.ssid));
     strlcpy(_wifi1.password, w1pass.c_str(), sizeof(_wifi1.password));
@@ -1045,7 +1420,7 @@ void SmartWiFiManager::handleSave()
         _hasWifi2 = false;
     }
 
-    // Save to LittleFS
+    // Save WiFi credentials to /wifi.json
     WIFI_LOG("[WiFi] Saving to filesystem...");
     if (!saveCredentials())
     {
@@ -1061,6 +1436,38 @@ void SmartWiFiManager::handleSave()
 
     WIFI_LOG("[WiFi] Saved OK");
 
+    // Save Static IP / DHCP selection to /net.json
+    if (useStatic)
+    {
+        _staticIP.enabled = true;
+        _staticIP.ip      = sip;
+        _staticIP.gateway = sgw;
+        _staticIP.subnet  = ssn;
+        _staticIP.dns     = sdns;
+        saveNetworkConfig();
+    }
+    else
+    {
+        _staticIP.enabled = false;
+        if (LittleFS.exists(WIFI_NET_FILE)) LittleFS.remove(WIFI_NET_FILE);
+    }
+
+    // Read & persist custom parameters to /params.json
+    if (_paramCount > 0)
+    {
+        for (uint8_t i = 0; i < _paramCount; i++)
+        {
+            String argName = F("p_");
+            argName += _params[i].id;
+            if (_server.hasArg(argName))
+            {
+                String val = _server.arg(argName);
+                strlcpy(_params[i].value, val.c_str(), (size_t)_params[i].maxLen + 1);
+            }
+        }
+        saveParameters();
+    }
+
     // Clear stale /last.json before testing new WiFi1
     memset(_lastSSID, 0, sizeof(_lastSSID));
     _hasLastSSID = false;
@@ -1073,6 +1480,8 @@ void SmartWiFiManager::handleSave()
     // SoftAP stays alive so browser receives the assigned IP address via /status
     WiFi.scanDelete();
     WiFi.disconnect(false);   // false keeps WIFI_AP_STA mode intact
+    applyHostname();
+    applyIPConfig();
     const char* passArg = (_wifi1.password[0] != '\0') ? _wifi1.password : nullptr;
     WiFi.begin(_wifi1.ssid, passArg);
 
@@ -1174,7 +1583,7 @@ void SmartWiFiManager::handlePortalStatus()
 #if ARDUINOJSON_VERSION_MAJOR >= 7
     JsonDocument doc;
 #else
-    StaticJsonDocument<256> doc;
+    StaticJsonDocument<384> doc;
 #endif
 
     switch (_portalConnectState)
@@ -1204,6 +1613,13 @@ void SmartWiFiManager::handlePortalStatus()
             doc["ip"]      = _portalConnectIP;
             doc["gateway"] = _portalConnectGateway;
             doc["rssi"]    = _portalConnectRSSI;
+            doc["static"]  = _staticIP.enabled;
+            if (_mdnsEnabled)
+            {
+                String mdnsHost = getHostname();
+                mdnsHost += F(".local");
+                doc["mdns"] = mdnsHost;
+            }
             doc["restart"] = remSec;
             break;
         }
@@ -1482,6 +1898,159 @@ bool SmartWiFiManager::saveLastSSID()
 }
 
 // ─────────────────────────────────────────────────────────────
+//  loadNetworkConfig() / saveNetworkConfig()
+//  Read/Write /net.json - optional Static IP settings
+// ─────────────────────────────────────────────────────────────
+
+bool SmartWiFiManager::loadNetworkConfig()
+{
+    if (!LittleFS.exists(WIFI_NET_FILE)) return false;
+
+    File file = LittleFS.open(WIFI_NET_FILE, "r");
+    if (!file) return false;
+
+#if ARDUINOJSON_VERSION_MAJOR >= 7
+    JsonDocument doc;
+#else
+    StaticJsonDocument<256> doc;
+#endif
+    DeserializationError err = deserializeJson(doc, file);
+    file.close();
+
+    if (err)
+    {
+        WIFI_LOG("[WiFi] Network config file corrupt - reverted to DHCP");
+        LittleFS.remove(WIFI_NET_FILE);
+        return false;
+    }
+
+    bool enabled = doc["static"] | false;
+    if (!enabled)
+    {
+        _staticIP.enabled = false;
+        return true;
+    }
+
+    IPAddress sip, sgw, ssn, sdns;
+    const char* ipStr  = doc["ip"]      | "";
+    const char* gwStr  = doc["gateway"] | "";
+    const char* snStr  = doc["subnet"]  | "255.255.255.0";
+    const char* dnsStr = doc["dns"]     | "8.8.8.8";
+
+    if (sip.fromString(ipStr) && sgw.fromString(gwStr) &&
+        ssn.fromString(snStr) && sdns.fromString(dnsStr) &&
+        sip[0] != 0)
+    {
+        _staticIP.enabled = true;
+        _staticIP.ip      = sip;
+        _staticIP.gateway = sgw;
+        _staticIP.subnet  = ssn;
+        _staticIP.dns     = sdns;
+        WIFI_LOG_VAL("[WiFi] Loaded Static IP: ", _staticIP.ip.toString().c_str());
+        return true;
+    }
+
+    _staticIP.enabled = false;
+    return false;
+}
+
+bool SmartWiFiManager::saveNetworkConfig()
+{
+    if (LittleFS.exists(WIFI_NET_FILE))
+    {
+        LittleFS.remove(WIFI_NET_FILE);
+    }
+
+    File file = LittleFS.open(WIFI_NET_FILE, "w");
+    if (!file) return false;
+
+#if ARDUINOJSON_VERSION_MAJOR >= 7
+    JsonDocument doc;
+#else
+    StaticJsonDocument<256> doc;
+#endif
+    doc["static"]  = _staticIP.enabled;
+    doc["ip"]      = _staticIP.ip.toString();
+    doc["gateway"] = _staticIP.gateway.toString();
+    doc["subnet"]  = _staticIP.subnet.toString();
+    doc["dns"]     = _staticIP.dns.toString();
+
+    size_t written = serializeJson(doc, file);
+    file.close();
+
+    return (written > 0);
+}
+
+// ─────────────────────────────────────────────────────────────
+//  loadParameters() / saveParameters()
+//  Read/Write /params.json - custom user portal parameters
+// ─────────────────────────────────────────────────────────────
+
+bool SmartWiFiManager::loadParameters()
+{
+    if (_paramCount == 0 || !LittleFS.exists(WIFI_PARAMS_FILE)) return false;
+
+    File file = LittleFS.open(WIFI_PARAMS_FILE, "r");
+    if (!file) return false;
+
+#if ARDUINOJSON_VERSION_MAJOR >= 7
+    JsonDocument doc;
+#else
+    StaticJsonDocument<1024> doc;
+#endif
+    DeserializationError err = deserializeJson(doc, file);
+    file.close();
+
+    if (err)
+    {
+        WIFI_LOG("[WiFi] Params file corrupt - using defaults");
+        LittleFS.remove(WIFI_PARAMS_FILE);
+        return false;
+    }
+
+    for (uint8_t i = 0; i < _paramCount; i++)
+    {
+        const char* saved = doc[_params[i].id];
+        if (saved != nullptr)
+        {
+            strlcpy(_params[i].value, saved, (size_t)_params[i].maxLen + 1);
+        }
+    }
+
+    WIFI_LOG_VAL("[WiFi] Loaded custom parameters: ", _paramCount);
+    return true;
+}
+
+bool SmartWiFiManager::saveParameters()
+{
+    if (_paramCount == 0) return true;
+
+    if (LittleFS.exists(WIFI_PARAMS_FILE))
+    {
+        LittleFS.remove(WIFI_PARAMS_FILE);
+    }
+
+    File file = LittleFS.open(WIFI_PARAMS_FILE, "w");
+    if (!file) return false;
+
+#if ARDUINOJSON_VERSION_MAJOR >= 7
+    JsonDocument doc;
+#else
+    StaticJsonDocument<1024> doc;
+#endif
+    for (uint8_t i = 0; i < _paramCount; i++)
+    {
+        doc[_params[i].id] = _params[i].value;
+    }
+
+    size_t written = serializeJson(doc, file);
+    file.close();
+
+    WIFI_LOG_VAL("[WiFi] Saved custom parameters: ", _paramCount);
+    return (written > 0);
+}
+
+// ─────────────────────────────────────────────────────────────
 //  verifyFile()
 //  Verify file exists and has content
 //
@@ -1597,6 +2166,7 @@ void SmartWiFiManager::openPortal()
 {
     WIFI_LOG("[WiFi] openPortal() called - clearing credentials...");
 
+    stopMDNS();
     stopPortal();
     clearCredentials();
 
@@ -1701,7 +2271,7 @@ void SmartWiFiManager::_printBanner() const
 
     Serial.println();
     Serial.println(F("========================================"));
-    Serial.println(F("  SmartIoT Core - WiFi Manager v1.1.0"));
+    Serial.println(F("  SmartIoT Core - WiFi Manager v1.2.0"));
 #if defined(ESP32)
     Serial.println(F("  Board  : ESP32"));
 #else

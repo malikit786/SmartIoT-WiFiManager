@@ -3,7 +3,7 @@
  *  SmartIoT Core - WiFi Manager
  *  Example : BasicUsage
  *  File    : BasicUsage.ino
- *  Version : 1.1.0
+ *  Version : 1.2.0
  *  Target  : ESP8266 (Wemos D1 Mini) & ESP32 (DevKit / S2 / S3 / C3)
  * ============================================================
  *

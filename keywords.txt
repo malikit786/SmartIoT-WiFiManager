@@ -11,6 +11,8 @@ SmartWiFi	KEYWORD1
 SmartWiFiState	KEYWORD1
 PortalConnectState	KEYWORD1
 WiFiCredentials	KEYWORD1
+SmartWiFiParam	KEYWORD1
+StaticIPConfig	KEYWORD1
 
 #######################################
 # Methods and Functions (KEYWORD2)
@@ -22,7 +24,20 @@ setDeviceName	KEYWORD2
 setAPPassword	KEYWORD2
 setPortalTimeout	KEYWORD2
 setDebug	KEYWORD2
+addParameter	KEYWORD2
+getParameter	KEYWORD2
+setParameter	KEYWORD2
+getParameterCount	KEYWORD2
+clearParameters	KEYWORD2
+setStaticIP	KEYWORD2
+clearStaticIP	KEYWORD2
+isStaticIPEnabled	KEYWORD2
+setHostname	KEYWORD2
+enableMDNS	KEYWORD2
+getHostname	KEYWORD2
+isMDNSRunning	KEYWORD2
 clearCredentials	KEYWORD2
+factoryReset	KEYWORD2
 openPortal	KEYWORD2
 getState	KEYWORD2
 getStateString	KEYWORD2
@@ -54,3 +69,7 @@ WIFI_CONNECT_BACKUP	LITERAL1
 WIFI_CONNECTED	LITERAL1
 WIFI_DISCONNECTED	LITERAL1
 WIFI_PORTAL	LITERAL1
+PORTAL_CONN_IDLE	LITERAL1
+PORTAL_CONN_CONNECTING	LITERAL1
+PORTAL_CONN_CONNECTED	LITERAL1
+PORTAL_CONN_FAILED	LITERAL1

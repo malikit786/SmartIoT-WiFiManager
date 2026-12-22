@@ -2,7 +2,7 @@
  * ============================================================
  *  SmartIoT Core -- WiFi Manager
  *  File    : PortalPages.cpp
- *  Version : 1.1.0
+ *  Version : 1.2.0
  *  Target  : ESP8266 & ESP32 / Arduino Framework
  * ============================================================
  *
@@ -132,6 +132,12 @@ static const char _HTML_HEAD_CSS[] PROGMEM =
         "max-height:200px;overflow-y:auto;margin-top:8px;"
         "border:1px solid #2a2a4e;border-radius:6px;}"
     "#scan-status{font-size:13px;color:#aaa;text-align:center;padding:10px;}"
+    ".chk-row{display:flex;align-items:center;gap:8px;margin-top:16px;"
+             "cursor:pointer;font-size:14px;color:#0f9b8e;user-select:none;}"
+    ".chk-row input{width:16px;height:16px;accent-color:#0f9b8e;margin:0;}"
+    ".static-box{margin-top:6px;padding:10px 12px 12px 12px;"
+                "border:1px solid #2a2a4e;border-radius:6px;background:#121b33;}"
+    ".hide{display:none;}"
     "</style></head><body>"
     "<div class='card'>"
     "<h1>";
@@ -180,7 +186,11 @@ static const char _HTML_WIFI2[] PROGMEM =
            "autocorrect='off' autocapitalize='off'>"
     "<button class='eye-btn' type='button' id='eye2' "
             "onclick='togglePw(\"w2pass\",\"eye2\")'>&#128065;</button>"
-    "</div>"
+    "</div>";
+
+// ── Portal Page: Save Button + Card Close ────────────────────
+
+static const char _HTML_SAVE_BTN[] PROGMEM =
     "<button type='button' id='save-btn' onclick='saveConfig()'>Save &amp; Connect</button>"
     "</div>";
 
@@ -259,7 +269,21 @@ static const char _HTML_JS[] PROGMEM =
         "}"
     "}"
 
-    // Save credentials via XHR POST
+    // Toggle static IP fields visibility
+    "function toggleStatic(){"
+        "var cb=document.getElementById('use-static');"
+        "var bx=document.getElementById('static-box');"
+        "if(cb&&bx){bx.className=cb.checked?'static-box':'static-box hide';}"
+    "}"
+
+    // Validate dotted IPv4 string
+    "function validIP(s){"
+        "var p=s.split('.');if(p.length!==4)return false;"
+        "for(var i=0;i<4;i++){if(!/^\\d{1,3}$/.test(p[i]))return false;"
+        "var n=parseInt(p[i],10);if(n<0||n>255)return false;}return true;"
+    "}"
+
+    // Save credentials, static IP & custom parameters via XHR POST
     "function saveConfig(){"
         "var w1=document.getElementById('w1ssid').value.trim();"
         "var p1=document.getElementById('w1pass').value;"
@@ -268,12 +292,30 @@ static const char _HTML_JS[] PROGMEM =
         "if(!w1){alert('WiFi 1 SSID cannot be empty');return;}"
         "if(w1.length>32||w2.length>32){alert('SSID must be 32 characters or less');return;}"
         "if(p1.length>64||p2.length>64){alert('Password must be 64 characters or less');return;}"
-        "var btn=document.getElementById('save-btn');"
-        "if(btn){btn.disabled=true;btn.textContent='Saving...';}"
         "var data='wifi1_ssid='+encodeURIComponent(w1)"
             "+'&wifi1_pass='+encodeURIComponent(p1)"
             "+'&wifi2_ssid='+encodeURIComponent(w2)"
             "+'&wifi2_pass='+encodeURIComponent(p2);"
+        "var cb=document.getElementById('use-static');"
+        "if(cb&&cb.checked){"
+            "var sip=document.getElementById('sip').value.trim();"
+            "var sgw=document.getElementById('sgw').value.trim();"
+            "var ssn=document.getElementById('ssn').value.trim();"
+            "var sdns=document.getElementById('sdns').value.trim()||'8.8.8.8';"
+            "if(!validIP(sip)||!validIP(sgw)||!validIP(ssn)||!validIP(sdns)){"
+                "alert('Please enter valid IPv4 addresses for Static IP settings');return;}"
+            "data+='&use_static=1&static_ip='+encodeURIComponent(sip)"
+                "+'&static_gw='+encodeURIComponent(sgw)"
+                "+'&static_sn='+encodeURIComponent(ssn)"
+                "+'&static_dns='+encodeURIComponent(sdns);"
+        "}else{data+='&use_static=0';}"
+        "var params=document.querySelectorAll('[data-param]');"
+        "for(var i=0;i<params.length;i++){"
+            "data+='&p_'+encodeURIComponent(params[i].getAttribute('data-param'))"
+                "+'='+encodeURIComponent(params[i].value);"
+        "}"
+        "var btn=document.getElementById('save-btn');"
+        "if(btn){btn.disabled=true;btn.textContent='Saving...';}"
         "var x=new XMLHttpRequest();"
         "x.open('POST','/save',true);"
         "x.setRequestHeader('Content-Type','application/x-www-form-urlencoded');"
@@ -364,6 +406,9 @@ static const char _HTML_CONN_HEAD[] PROGMEM =
               "padding:6px 14px;border-radius:5px;font-size:12px;"
               "cursor:pointer;margin-top:6px;}"
     ".copy-btn:hover{background:#0f9b8e;color:#fff;}"
+    ".mdns-row{font-size:13px;color:#ccc;margin-top:8px;word-break:break-all;}"
+    ".mdns-row a{color:#0f9b8e;text-decoration:none;font-weight:bold;}"
+    ".mdns-row a:hover{color:#fff;}"
     "#count{color:#0f9b8e;font-size:22px;font-weight:bold;margin:4px 0;}"
     ".hide{display:none;}"
     "</style></head><body>"
@@ -383,9 +428,10 @@ static const char _HTML_CONN_TAIL[] PROGMEM =
       "<h2>Connected to WiFi</h2>"
       "<div class='ssid' id='ok-ssid'></div>"
       "<div class='ip-box'>"
-        "<div class='ip-label'>Assigned IP Address</div>"
+        "<div class='ip-label' id='ip-mode'>Assigned IP Address</div>"
         "<a class='ip-val' id='ip-link' href='#'>0.0.0.0</a><br>"
         "<button type='button' class='copy-btn' id='copy-btn' onclick='copyIP()'>Copy IP</button>"
+        "<div class='mdns-row hide' id='mdns-row'>mDNS: <a id='mdns-link' href='#'></a></div>"
         "<div class='meta'>"
           "<span>Gateway: <b id='ok-gw'>-</b></span>"
           "<span>Signal: <b id='ok-rssi'>-</b></span>"
@@ -466,6 +512,15 @@ static const char _HTML_CONN_TAIL[] PROGMEM =
                 "var lnk=document.getElementById('ip-link');"
                 "lnk.textContent=assignedIP;"
                 "lnk.href='http://'+assignedIP+'/';"
+                "document.getElementById('ip-mode').textContent="
+                    "d.static?'Static IP Address':'Assigned IP Address (DHCP)';"
+                "if(d.mdns){"
+                    "var mr=document.getElementById('mdns-row');"
+                    "var ml=document.getElementById('mdns-link');"
+                    "ml.textContent='http://'+d.mdns;"
+                    "ml.href='http://'+d.mdns+'/';"
+                    "mr.className='mdns-row';"
+                "}"
                 "document.getElementById('ok-gw').textContent=d.gateway||'-';"
                 "document.getElementById('ok-rssi').textContent=(d.rssi!==undefined)?(d.rssi+' dBm'):'-';"
                 "document.getElementById('ok-hint').innerHTML="
@@ -543,7 +598,8 @@ static const char _HTML_SUCCESS_TAIL[] PROGMEM =
 // ─────────────────────────────────────────────────────────────
 
 String PortalPages::buildPortalPage(const String& deviceName,
-                                    const String& scanResults)
+                                    const String& scanResults,
+                                    const String& extraFieldsHtml)
 {
     (void)scanResults;    // scan results are loaded asynchronously via /scan
 
@@ -554,7 +610,7 @@ String PortalPages::buildPortalPage(const String& deviceName,
     String safeDevice = escapeHtml(deviceName);
 
     String html;
-    html.reserve(4600);   // pre-allocate to avoid fragmentation
+    html.reserve(5200 + extraFieldsHtml.length());   // pre-allocate to avoid fragmentation
 
     html  = FPSTR(_HTML_HEAD_TOP);
     html += safeBrand;
@@ -565,8 +621,116 @@ String PortalPages::buildPortalPage(const String& deviceName,
     html += FPSTR(_HTML_SCANNER);
     html += FPSTR(_HTML_WIFI1);
     html += FPSTR(_HTML_WIFI2);
+    html += extraFieldsHtml;
+    html += FPSTR(_HTML_SAVE_BTN);
     html += FPSTR(_HTML_JS);
 
+    return html;
+}
+
+// ─────────────────────────────────────────────────────────────
+//  buildCustomParamField()
+// ─────────────────────────────────────────────────────────────
+
+String PortalPages::buildCustomParamField(const char* id,
+                                          const char* label,
+                                          const char* value,
+                                          const char* placeholder,
+                                          uint8_t maxLen,
+                                          bool isPassword)
+{
+    String safeId    = escapeHtml(String(id ? id : ""));
+    String safeLabel = escapeHtml(String(label ? label : ""));
+    String safeVal   = escapeHtml(String(value ? value : ""));
+    String safePh    = escapeHtml(String(placeholder ? placeholder : ""));
+
+    String html;
+    html.reserve(256);
+
+    html += F("<label>");
+    html += safeLabel;
+    html += F("</label>");
+
+    if (isPassword)
+    {
+        String inputId = F("cp_");
+        inputId += safeId;
+        String eyeId = F("ce_");
+        eyeId += safeId;
+
+        html += F("<div class='pw-wrap'><input type='password' id='");
+        html += inputId;
+        html += F("' data-param='");
+        html += safeId;
+        html += F("' value=\"");
+        html += safeVal;
+        html += F("\" placeholder=\"");
+        html += safePh;
+        html += F("\" maxlength='");
+        html += String((int)maxLen);
+        html += F("' autocomplete='new-password'><button class='eye-btn' type='button' id='");
+        html += eyeId;
+        html += F("' onclick='togglePw(\"");
+        html += inputId;
+        html += F("\",\"");
+        html += eyeId;
+        html += F("\")'>&#128065;</button></div>");
+    }
+    else
+    {
+        html += F("<input type='text' data-param='");
+        html += safeId;
+        html += F("' value=\"");
+        html += safeVal;
+        html += F("\" placeholder=\"");
+        html += safePh;
+        html += F("\" maxlength='");
+        html += String((int)maxLen);
+        html += F("' autocomplete='off' spellcheck='false'>");
+    }
+
+    return html;
+}
+
+// ─────────────────────────────────────────────────────────────
+//  buildStaticIPSection()
+// ─────────────────────────────────────────────────────────────
+
+String PortalPages::buildStaticIPSection(bool enabled,
+                                         const String& ip,
+                                         const String& gateway,
+                                         const String& subnet,
+                                         const String& dns)
+{
+    String html;
+    html.reserve(640);
+
+    html += F("<label class='chk-row'><input type='checkbox' id='use-static' "
+              "onchange='toggleStatic()'");
+    if (enabled) html += F(" checked");
+    html += F("> Use Static IP (Optional)</label>");
+
+    html += F("<div id='static-box' class='static-box");
+    if (!enabled) html += F(" hide");
+    html += F("'>");
+
+    html += F("<label>Static IP</label><input type='text' id='sip' value=\"");
+    html += escapeHtml(ip);
+    html += F("\" placeholder='192.168.1.100' autocomplete='off'>");
+
+    html += F("<label>Gateway</label><input type='text' id='sgw' value=\"");
+    html += escapeHtml(gateway);
+    html += F("\" placeholder='192.168.1.1' autocomplete='off'>");
+
+    html += F("<label>Subnet Mask</label><input type='text' id='ssn' value=\"");
+    html += escapeHtml(subnet.length() ? subnet : String(F("255.255.255.0")));
+    html += F("\" placeholder='255.255.255.0' autocomplete='off'>");
+
+    html += F("<label>DNS Server</label><input type='text' id='sdns' value=\"");
+    html += escapeHtml(dns.length() ? dns : String(F("8.8.8.8")));
+    html += F("\" placeholder='8.8.8.8' autocomplete='off'>");
+
+    html += F("</div>");
     return html;
 }
 

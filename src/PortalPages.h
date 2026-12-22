@@ -2,7 +2,7 @@
  * ============================================================
  *  SmartIoT Core -- WiFi Manager
  *  File    : PortalPages.h
- *  Version : 1.1.0
+ *  Version : 1.2.0
  *  Target  : ESP8266 & ESP32 / Arduino Framework
  * ============================================================
  *
@@ -32,12 +32,36 @@ namespace PortalPages
      *
      *  Returns the full WiFi configuration HTML page.
      *
-     *  @param deviceName  e.g. "SmartIoT-FED282"
-     *  @param scanResults HTML rows from buildScanResults()
-     *                     Pass empty String if scan not ready yet
+     *  @param deviceName      e.g. "SmartIoT-FED282"
+     *  @param scanResults     Reserved (scan loaded asynchronously via /scan)
+     *  @param extraFieldsHtml Optional HTML for custom parameters & static IP
      */
     String buildPortalPage(const String& deviceName,
-                           const String& scanResults);
+                           const String& scanResults,
+                           const String& extraFieldsHtml = "");
+
+    /**
+     *  buildCustomParamField()
+     *
+     *  Returns a single HTML input group for a custom portal parameter.
+     */
+    String buildCustomParamField(const char* id,
+                                 const char* label,
+                                 const char* value,
+                                 const char* placeholder,
+                                 uint8_t maxLen,
+                                 bool isPassword);
+
+    /**
+     *  buildStaticIPSection()
+     *
+     *  Returns the collapsible Static IP configuration HTML section.
+     */
+    String buildStaticIPSection(bool enabled,
+                                const String& ip,
+                                const String& gateway,
+                                const String& subnet,
+                                const String& dns);
 
     /**
      *  buildScanResults()
