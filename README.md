@@ -1,6 +1,8 @@
 # SmartIoT-WiFiManager
 
 [![CI](https://github.com/malikit786/SmartIoT-WiFiManager/actions/workflows/ci.yml/badge.svg)](https://github.com/malikit786/SmartIoT-WiFiManager/actions/workflows/ci.yml)
+[![PlatformIO Registry](https://badges.registry.platformio.org/packages/malikit786/library/SmartIoT-WiFiManager.svg)](https://registry.platformio.org/libraries/malikit786/SmartIoT-WiFiManager)
+[![Arduino Library Manager](https://img.shields.io/badge/Arduino%20Library%20Manager-SmartIoT--WiFiManager-00979D.svg)](https://github.com/arduino/library-registry/pull/9959)
 [![License: MIT](https://img.shields.io/badge/License-MIT-teal.svg)](LICENSE)
 [![Platforms](https://img.shields.io/badge/Platforms-ESP8266%20%7C%20ESP32-blue.svg)](#arduino-ide-board-settings)
 
@@ -29,22 +31,25 @@ A professional, **100% non-blocking** WiFi Manager library for **ESP8266** and *
 
 ## Installation
 
-### Arduino IDE — Library Manager *(Recommended once indexed)*
+### Arduino IDE — Library Manager (Recommended)
 1. Open **Sketch → Include Library → Manage Libraries...**
 2. Search for **`SmartIoT-WiFiManager`** and click **Install** (installs `ArduinoJson` dependency automatically).
+
+### PlatformIO Registry (Recommended)
+Add to your `platformio.ini`:
+```ini
+lib_deps =
+    malikit786/SmartIoT-WiFiManager@^1.2.0
+```
+Or install via CLI:
+```bash
+pio pkg install --library "malikit786/SmartIoT-WiFiManager@^1.2.0"
+```
 
 ### Arduino IDE — Manual ZIP Install
 1. Download the latest release ZIP from **Releases** (or **Code → Download ZIP**).
 2. Open Arduino IDE → **Sketch → Include Library → Add .ZIP Library...** → select the ZIP file.
 3. Install **ArduinoJson** (v6 or v7) via **Library Manager**.
-
-### PlatformIO
-Add to your `platformio.ini`:
-```ini
-lib_deps =
-    https://github.com/malikit786/SmartIoT-WiFiManager.git#v1.2.0
-    bblanchon/ArduinoJson
-```
 
 ---
 

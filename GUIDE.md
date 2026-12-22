@@ -27,16 +27,23 @@ If you have not installed ESP8266 or ESP32 boards in Arduino IDE yet:
 
 ---
 
-## Step 2: Install Required Libraries
+## Step 2: Install the Library
 
-### 1. Install `ArduinoJson`
+### Option A: Arduino IDE Library Manager (Easiest)
 1. Open **Sketch → Include Library → Manage Libraries...**
-2. Search for **`ArduinoJson`** (by Benoit Blanchon) and click **Install** (version 6 or 7 both work).
+2. Search for **`SmartIoT-WiFiManager`** and click **Install** (click **Install all** if prompted for `ArduinoJson`).
 
-### 2. Install `SmartIoT-WiFiManager`
-1. Download the ZIP file from this repository (**Code → Download ZIP** or from **Releases**).
-2. In Arduino IDE, go to **Sketch → Include Library → Add .ZIP Library...**
-3. Select the downloaded ZIP file. Done!
+### Option B: PlatformIO
+Add this line to your `platformio.ini`:
+```ini
+lib_deps =
+    malikit786/SmartIoT-WiFiManager@^1.2.0
+```
+
+### Option C: Manual ZIP Install (Arduino IDE)
+1. Install **`ArduinoJson`** (by Benoit Blanchon, v6 or v7) via **Library Manager**.
+2. Download the latest ZIP from **Releases** (or **Code → Download ZIP**).
+3. Go to **Sketch → Include Library → Add .ZIP Library...** and select the downloaded ZIP file. Done!
 
 ---
 
