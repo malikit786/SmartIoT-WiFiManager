@@ -1,0 +1,39 @@
+{
+  "name": "SmartIoT-WiFiManager",
+  "version": "1.1.0",
+  "description": "Non-blocking WiFi Manager for ESP8266 and ESP32 inspired by Tasmota firmware philosophy, with dual credentials, LittleFS storage, wildcard DNS captive portal, and live IP display on connect.",
+  "keywords": [
+    "wifi",
+    "wifimanager",
+    "captive-portal",
+    "esp8266",
+    "esp32",
+    "tasmota",
+    "littlefs",
+    "iot",
+    "non-blocking"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/malikit786/SmartIoT-WiFiManager.git"
+  },
+  "authors": [
+    {
+      "name": "The Best Developer",
+      "maintainer": true
+    }
+  ],
+  "license": "MIT",
+  "homepage": "https://github.com/malikit786/SmartIoT-WiFiManager",
+  "headers": "SmartWiFiManager.h",
+  "frameworks": [
+    "arduino"
+  ],
+  "platforms": [
+    "espressif8266",
+    "espressif32"
+  ],
+  "dependencies": {
+    "bblanchon/ArduinoJson": ">=6.0.0"
+  }
+}

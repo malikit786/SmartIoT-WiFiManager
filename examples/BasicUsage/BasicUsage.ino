@@ -79,8 +79,14 @@ static bool                ledState            = false;
 
 void setup()
 {
+    Serial.begin(115200);
     pinMode(LED_BUILTIN, OUTPUT);
     digitalWrite(LED_BUILTIN, LED_OFF);
+
+    // Optional configuration (call BEFORE begin()):
+    // SmartWiFi.setAPPassword("12345678");    // WPA2 portal password (8-63 chars)
+    // SmartWiFi.setPortalTimeout(180000UL);   // 3 min inactivity timeout
+    // SmartWiFi.setDebug(true);               // false to silence Serial logs
 
     // Register callbacks BEFORE begin() — no events missed
     SmartWiFi.onConnect([]() {

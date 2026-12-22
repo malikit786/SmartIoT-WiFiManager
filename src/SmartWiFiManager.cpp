@@ -12,6 +12,16 @@
 #include <ArduinoJson.h>
 
 // ─────────────────────────────────────────────────────────────
+//  Internal Serial logging (respects setDebug())
+// ─────────────────────────────────────────────────────────────
+
+#define WIFI_LOG(msg) \
+    do { if (_debugEnabled) { _printUptime(); Serial.println(F(msg)); } } while(0)
+
+#define WIFI_LOG_VAL(msg, val) \
+    do { if (_debugEnabled) { _printUptime(); Serial.print(F(msg)); Serial.println(val); } } while(0)
+
+// ─────────────────────────────────────────────────────────────
 //  Global singleton
 // ─────────────────────────────────────────────────────────────
 
@@ -25,13 +35,12 @@ SmartWiFiManager::SmartWiFiManager()
     : _currentState(WIFI_UNINITIALISED)
     , _stateFirstRun(false)
     , _wifiConnected(false)
-    , _internetConnected(false)
+    , _debugEnabled(true)
     , _wifiConnectedSince(0)
     , _connectStartTime(0)
     , _dotPrintTime(0)
     , _disconnectTime(0)
     , _connectedTime(0)
-    , _connectBeginCalled(false)
     , _waitingForIP(false)
     , _isDhcpRetry(false)
     , _isRuntimeReconnect(false)
@@ -45,6 +54,7 @@ SmartWiFiManager::SmartWiFiManager()
     , _portalWifiConnected(false)
     , _restartTime(0)
     , _portalStartTime(0)
+    , _portalTimeoutMs(WIFI_PORTAL_TIMEOUT_MS)
     , _portalConnectState(PORTAL_CONN_IDLE)
     , _portalConnectStart(0)
     , _portalStatusDelivered(false)
@@ -55,10 +65,6 @@ SmartWiFiManager::SmartWiFiManager()
     , _hasLastSSID(false)
     , _fsMounted(false)
     , _lastUpdateTime(0)
-    , _lastReconnectTime(0)
-    , _lastInternetCheckTime(0)
-    , _lastScanTime(0)
-    , _stateEnteredTime(0)
 {
     memset(&_wifi1,               0, sizeof(_wifi1));
     memset(&_wifi2,               0, sizeof(_wifi2));
@@ -66,11 +72,12 @@ SmartWiFiManager::SmartWiFiManager()
     memset(_portalConnectIP,      0, sizeof(_portalConnectIP));
     memset(_portalConnectGateway, 0, sizeof(_portalConnectGateway));
     memset(_portalFailReason,     0, sizeof(_portalFailReason));
+    memset(_apPassword,           0, sizeof(_apPassword));
     strlcpy(_deviceName, DEVICE_NAME, sizeof(_deviceName));
 }
 
 // ─────────────────────────────────────────────────────────────
-//  setDeviceName()
+//  Configuration Setters
 // ─────────────────────────────────────────────────────────────
 
 void SmartWiFiManager::setDeviceName(const char* deviceName)
@@ -78,6 +85,65 @@ void SmartWiFiManager::setDeviceName(const char* deviceName)
     if (!deviceName || deviceName[0] == '\0') return;
     strlcpy(_deviceName, deviceName, sizeof(_deviceName));
     _customDeviceName = true;
+}
+
+void SmartWiFiManager::setAPPassword(const char* password)
+{
+    if (!password || password[0] == '\0')
+    {
+        memset(_apPassword, 0, sizeof(_apPassword));
+        return;
+    }
+
+    size_t len = strlen(password);
+    if (len < 8 || len > 63)
+    {
+        WIFI_LOG("[WiFi] WARNING: SoftAP password must be 8-63 chars - ignored");
+        return;
+    }
+
+    strlcpy(_apPassword, password, sizeof(_apPassword));
+}
+
+void SmartWiFiManager::setPortalTimeout(unsigned long timeoutMs)
+{
+    // Minimum 30 seconds so user has time to enter credentials
+    _portalTimeoutMs = (timeoutMs < 30000UL) ? 30000UL : timeoutMs;
+}
+
+void SmartWiFiManager::setDebug(bool enabled)
+{
+    _debugEnabled = enabled;
+}
+
+bool SmartWiFiManager::clearCredentials()
+{
+    if (!mountFilesystem())
+    {
+        WIFI_LOG("[WiFi] Filesystem mount failed in clearCredentials()");
+        return false;
+    }
+
+    if (LittleFS.exists(WIFI_CONFIG_FILE))
+    {
+        LittleFS.remove(WIFI_CONFIG_FILE);
+        WIFI_LOG("[WiFi] /wifi.json deleted");
+    }
+
+    if (LittleFS.exists(WIFI_LAST_FILE))
+    {
+        LittleFS.remove(WIFI_LAST_FILE);
+        WIFI_LOG("[WiFi] /last.json deleted");
+    }
+
+    memset(&_wifi1,   0, sizeof(_wifi1));
+    memset(&_wifi2,   0, sizeof(_wifi2));
+    memset(_lastSSID, 0, sizeof(_lastSSID));
+    _hasWifi1    = false;
+    _hasWifi2    = false;
+    _hasLastSSID = false;
+
+    return true;
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -91,14 +157,21 @@ void SmartWiFiManager::begin(const char* deviceName)
         strlcpy(_deviceName, deviceName, sizeof(_deviceName));
     }
 
-    Serial.begin(115200);
-    delay(300);
+    if (_debugEnabled)
+    {
+#if defined(ESP8266) || !defined(ARDUINO_USB_CDC_ON_BOOT) || (ARDUINO_USB_CDC_ON_BOOT == 0)
+        if (Serial.baudRate() == 0)
+        {
+            Serial.begin(115200);
+            delay(300);
+        }
+#else
+        Serial.begin(115200);
+        delay(300);
+#endif
+    }
 
-    _lastUpdateTime        = millis();
-    _lastReconnectTime     = millis();
-    _lastInternetCheckTime = millis();
-    _lastScanTime          = millis();
-    _stateEnteredTime      = millis();
+    _lastUpdateTime = millis();
 
     _printBanner();
     setState(WIFI_BOOT);
@@ -151,12 +224,10 @@ void SmartWiFiManager::setState(SmartWiFiState newState)
 {
     if (_currentState == newState) return;
 
-    _currentState       = newState;
-    _stateEnteredTime   = millis();
-    _stateFirstRun      = true;   // signal handlers to run entry logic
-    _waitingForIP       = false;
-    _connectBeginCalled = false;
-    _isDhcpRetry        = false;
+    _currentState  = newState;
+    _stateFirstRun = true;   // signal handlers to run entry logic
+    _waitingForIP  = false;
+    _isDhcpRetry   = false;
 }
 
 void SmartWiFiManager::resetCycleTracking()
@@ -497,9 +568,7 @@ void SmartWiFiManager::handleDisconnected()
 
 void SmartWiFiManager::startConnection(const char* ssid, const char* password)
 {
-    _printUptime();
-    Serial.print(F("[WiFi] Connecting to: "));
-    Serial.println(ssid);
+    WIFI_LOG_VAL("[WiFi] Connecting to: ", ssid);
 
     // Clear previous STA session before starting a fresh attempt
 #if defined(ESP32)
@@ -511,17 +580,18 @@ void SmartWiFiManager::startConnection(const char* ssid, const char* password)
     WiFi.disconnect(true);
 #endif
 
-    WiFi.begin(ssid, password);
+    // Pass nullptr for open networks (required for reliable open-AP connect on ESP32)
+    const char* passArg = (password && password[0] != '\0') ? password : nullptr;
+    WiFi.begin(ssid, passArg);
 
     // Preserve _connectStartTime on DHCP retries so state timeout still expires
     if (!_isDhcpRetry)
     {
         _connectStartTime = millis();
     }
-    _isDhcpRetry         = false;
-    _dotPrintTime        = millis();
-    _connectBeginCalled  = true;
-    _waitingForIP        = false;
+    _isDhcpRetry  = false;
+    _dotPrintTime = millis();
+    _waitingForIP = false;
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -578,10 +648,9 @@ bool SmartWiFiManager::checkConnection()
     WiFi.disconnect(true);   // clear SDK cache on retry too
 #endif
 
-    _waitingForIP       = false;
-    _connectBeginCalled = false;
-    _isDhcpRetry        = true;   // preserve _connectStartTime in startConnection()
-    _stateFirstRun      = true;   // force startConnection() next loop
+    _waitingForIP  = false;
+    _isDhcpRetry   = true;   // preserve _connectStartTime in startConnection()
+    _stateFirstRun = true;   // force startConnection() next loop
 
     return false;
 }
@@ -706,12 +775,8 @@ void SmartWiFiManager::handlePortal()
             if (!_portalWifiConnected)
             {
                 _portalWifiConnected = true;
-                _printUptime();
-                Serial.print(F("[WiFi] Network connected while portal active: "));
-                Serial.println(WiFi.SSID().c_str());
-                _printUptime();
-                Serial.print(F("[WiFi] IP Address: "));
-                Serial.println(WiFi.localIP().toString().c_str());
+                WIFI_LOG_VAL("[WiFi] Network connected while portal active: ", WiFi.SSID().c_str());
+                WIFI_LOG_VAL("[WiFi] IP Address: ", WiFi.localIP().toString().c_str());
                 WIFI_LOG("[WiFi] Portal remains open for configuration");
             }
         }
@@ -730,8 +795,8 @@ void SmartWiFiManager::handlePortal()
     _dnsServer.processNextRequest();
     _server.handleClient();
 
-    // ── Portal timeout - 3 minutes ───────────────────────────
-    if (millis() - _portalStartTime >= WIFI_PORTAL_TIMEOUT_MS)
+    // ── Portal timeout (default 3 minutes) ───────────────────
+    if (millis() - _portalStartTime >= _portalTimeoutMs)
     {
         WIFI_LOG("[WiFi] Portal timeout - no configuration received");
         stopPortal();
@@ -766,9 +831,12 @@ void SmartWiFiManager::startPortal()
 
     String apName = _getDeviceName();
 
-    // Start SoftAP - open network, no password
+    // Start SoftAP (open by default, or WPA2 if setAPPassword() was configured)
     WiFi.mode(WIFI_AP_STA);
-    WiFi.softAP(apName.c_str());
+    if (_apPassword[0] != '\0')
+        WiFi.softAP(apName.c_str(), _apPassword);
+    else
+        WiFi.softAP(apName.c_str());
 #if defined(ESP32)
     // Allow ESP32 LwIP SoftAP interface to assign 192.168.4.1 before DNS starts
     delay(100);
@@ -776,13 +844,8 @@ void SmartWiFiManager::startPortal()
 
     IPAddress apIP = WiFi.softAPIP();
 
-    _printUptime();
-    Serial.print(F("[WiFi] SoftAP started: "));
-    Serial.println(apName);
-
-    _printUptime();
-    Serial.print(F("[WiFi] Portal IP: "));
-    Serial.println(apIP.toString());
+    WIFI_LOG_VAL("[WiFi] SoftAP started: ", apName.c_str());
+    WIFI_LOG_VAL("[WiFi] Portal IP: ", apIP.toString().c_str());
 
     // Start wildcard DNS server for automatic captive portal popup
     _dnsServer.setErrorReplyCode(DNSReplyCode::NoError);
@@ -791,13 +854,13 @@ void SmartWiFiManager::startPortal()
     // Register web server routes once (avoids duplicate handlers across restarts)
     if (!_routesRegistered)
     {
-        _server.on("/",            [this]() { handleRoot(); });
-        _server.on("/save",        [this]() { handleSave(); });
-        _server.on("/scan",        [this]() { handleScan(); });
-        _server.on("/status",      [this]() { handlePortalStatus(); });
-        _server.on("/restart",     [this]() { handleRestart(); });
-        _server.on("/favicon.ico", [this]() { _server.send(204, "text/plain", ""); });
-        _server.onNotFound(        [this]() { handleNotFound(); });
+        _server.on("/",            HTTP_GET,  [this]() { handleRoot(); });
+        _server.on("/save",        HTTP_POST, [this]() { handleSave(); });
+        _server.on("/scan",        HTTP_GET,  [this]() { handleScan(); });
+        _server.on("/status",      HTTP_GET,  [this]() { handlePortalStatus(); });
+        _server.on("/restart",     HTTP_POST, [this]() { handleRestart(); });
+        _server.on("/favicon.ico", HTTP_GET,  [this]() { _server.send(204, "text/plain", ""); });
+        _server.onNotFound(                   [this]() { handleNotFound(); });
         _routesRegistered = true;
     }
 
@@ -872,6 +935,13 @@ void SmartWiFiManager::handleRoot()
 
 void SmartWiFiManager::handleScan()
 {
+    // Do not start a radio scan while testing a WiFi connection
+    if (_portalConnectState == PORTAL_CONN_CONNECTING)
+    {
+        _server.send(200, "text/plain", "scanning");
+        return;
+    }
+
     if (_server.hasArg("refresh"))
     {
         WiFi.scanDelete();
@@ -958,9 +1028,7 @@ void SmartWiFiManager::handleSave()
     strlcpy(_wifi1.password, w1pass.c_str(), sizeof(_wifi1.password));
     _hasWifi1 = true;
 
-    _printUptime();
-    Serial.print(F("[WiFi] WiFi1: "));
-    Serial.println(_wifi1.ssid);
+    WIFI_LOG_VAL("[WiFi] WiFi1: ", _wifi1.ssid);
 
     // Store WiFi2 if provided, otherwise explicitly clear old WiFi2
     if (w2ssid.length() > 0)
@@ -969,9 +1037,7 @@ void SmartWiFiManager::handleSave()
         strlcpy(_wifi2.password, w2pass.c_str(), sizeof(_wifi2.password));
         _hasWifi2 = true;
 
-        _printUptime();
-        Serial.print(F("[WiFi] WiFi2: "));
-        Serial.println(_wifi2.ssid);
+        WIFI_LOG_VAL("[WiFi] WiFi2: ", _wifi2.ssid);
     }
     else
     {
@@ -1007,7 +1073,8 @@ void SmartWiFiManager::handleSave()
     // SoftAP stays alive so browser receives the assigned IP address via /status
     WiFi.scanDelete();
     WiFi.disconnect(false);   // false keeps WIFI_AP_STA mode intact
-    WiFi.begin(_wifi1.ssid, _wifi1.password);
+    const char* passArg = (_wifi1.password[0] != '\0') ? _wifi1.password : nullptr;
+    WiFi.begin(_wifi1.ssid, passArg);
 
     memset(_portalConnectIP,      0, sizeof(_portalConnectIP));
     memset(_portalConnectGateway, 0, sizeof(_portalConnectGateway));
@@ -1317,9 +1384,7 @@ bool SmartWiFiManager::saveCredentials()
     file.close();
 
     // Diagnostic log
-    _printUptime();
-    Serial.print(F("[WiFi] Bytes written: "));
-    Serial.println(written);
+    WIFI_LOG_VAL("[WiFi] Bytes written: ", written);
 
     // Step 3: Verify file size
     if (!verifyFile(WIFI_CONFIG_FILE))
@@ -1330,9 +1395,7 @@ bool SmartWiFiManager::saveCredentials()
             File f = LittleFS.open(WIFI_CONFIG_FILE, "r");
             if (f)
             {
-                _printUptime();
-                Serial.print(F("[WiFi] File size on disk: "));
-                Serial.println(f.size());
+                WIFI_LOG_VAL("[WiFi] File size on disk: ", f.size());
                 f.close();
             }
         }
@@ -1450,13 +1513,6 @@ bool SmartWiFiManager::isWiFiConnected() const
     return _wifiConnected;
 }
 
-bool SmartWiFiManager::isInternetConnected() const
-{
-    // Placeholder - always false in v1.0
-    // Internet connectivity check will be implemented in future phase
-    return _internetConnected;
-}
-
 String SmartWiFiManager::getSSID() const
 {
     if (!_wifiConnected) return String("");
@@ -1542,30 +1598,10 @@ void SmartWiFiManager::openPortal()
     WIFI_LOG("[WiFi] openPortal() called - clearing credentials...");
 
     stopPortal();
-
-    // Mount filesystem if needed
-    if (!mountFilesystem())
-    {
-        WIFI_LOG("[WiFi] Filesystem mount failed in openPortal()");
-    }
-    else
-    {
-        // Delete both credential files
-        if (LittleFS.exists(WIFI_CONFIG_FILE))
-        {
-            LittleFS.remove(WIFI_CONFIG_FILE);
-            WIFI_LOG("[WiFi] /wifi.json deleted");
-        }
-
-        if (LittleFS.exists(WIFI_LAST_FILE))
-        {
-            LittleFS.remove(WIFI_LAST_FILE);
-            WIFI_LOG("[WiFi] /last.json deleted");
-        }
-    }
+    clearCredentials();
 
     WIFI_LOG("[WiFi] Restarting - portal will open on boot...");
-    Serial.flush();
+    if (_debugEnabled) Serial.flush();
     delay(200);
     ESP.restart();
 }
@@ -1661,6 +1697,8 @@ String SmartWiFiManager::_getDeviceName() const
 
 void SmartWiFiManager::_printBanner() const
 {
+    if (!_debugEnabled) return;
+
     Serial.println();
     Serial.println(F("========================================"));
     Serial.println(F("  SmartIoT Core - WiFi Manager v1.1.0"));
@@ -1683,6 +1721,8 @@ void SmartWiFiManager::_printBanner() const
 
 void SmartWiFiManager::_printCredentialStatus() const
 {
+    if (!_debugEnabled) return;
+
     char masked[9];
 
     if (_hasWifi1)
@@ -1709,9 +1749,7 @@ void SmartWiFiManager::_printCredentialStatus() const
 
     if (_hasLastSSID)
     {
-        _printUptime();
-        Serial.print(F("[WiFi] Last  : "));
-        Serial.println(_lastSSID);
+        WIFI_LOG_VAL("[WiFi] Last  : ", _lastSSID);
     }
 }
 

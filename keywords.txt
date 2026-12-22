@@ -1,0 +1,56 @@
+#######################################
+# Syntax Coloring Map For SmartIoT-WiFiManager
+#######################################
+
+#######################################
+# Datatypes (KEYWORD1)
+#######################################
+
+SmartWiFiManager	KEYWORD1
+SmartWiFi	KEYWORD1
+SmartWiFiState	KEYWORD1
+PortalConnectState	KEYWORD1
+WiFiCredentials	KEYWORD1
+
+#######################################
+# Methods and Functions (KEYWORD2)
+#######################################
+
+begin	KEYWORD2
+loop	KEYWORD2
+setDeviceName	KEYWORD2
+setAPPassword	KEYWORD2
+setPortalTimeout	KEYWORD2
+setDebug	KEYWORD2
+clearCredentials	KEYWORD2
+openPortal	KEYWORD2
+getState	KEYWORD2
+getStateString	KEYWORD2
+hasCredentials	KEYWORD2
+isWiFiConnected	KEYWORD2
+isPortalActive	KEYWORD2
+getSSID	KEYWORD2
+getIP	KEYWORD2
+getGateway	KEYWORD2
+getMAC	KEYWORD2
+getRSSI	KEYWORD2
+getUptime	KEYWORD2
+getReconnectCount	KEYWORD2
+onConnect	KEYWORD2
+onDisconnect	KEYWORD2
+onPortalStart	KEYWORD2
+onPortalStop	KEYWORD2
+
+#######################################
+# Constants (LITERAL1)
+#######################################
+
+WIFI_UNINITIALISED	LITERAL1
+WIFI_BOOT	LITERAL1
+WIFI_LOAD_SETTINGS	LITERAL1
+WIFI_CONNECT_LAST	LITERAL1
+WIFI_CONNECT_PRIMARY	LITERAL1
+WIFI_CONNECT_BACKUP	LITERAL1
+WIFI_CONNECTED	LITERAL1
+WIFI_DISCONNECTED	LITERAL1
+WIFI_PORTAL	LITERAL1

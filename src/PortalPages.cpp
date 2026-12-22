@@ -60,11 +60,14 @@ static String escapeHtml(const String& input)
 
 // ── Portal Page: Head + CSS ──────────────────────────────────
 
-static const char _HTML_HEAD[] PROGMEM =
+static const char _HTML_HEAD_TOP[] PROGMEM =
     "<!DOCTYPE html><html><head>"
     "<meta charset='UTF-8'>"
     "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-    "<title>SmartIoT Setup</title>"
+    "<title>";
+
+static const char _HTML_HEAD_CSS[] PROGMEM =
+    " Setup</title>"
     "<style>"
     "body{font-family:Arial,sans-serif;background:#1a1a2e;color:#eee;"
          "margin:0;padding:10px;}"
@@ -131,7 +134,10 @@ static const char _HTML_HEAD[] PROGMEM =
     "#scan-status{font-size:13px;color:#aaa;text-align:center;padding:10px;}"
     "</style></head><body>"
     "<div class='card'>"
-    "<h1>SmartIoT Setup</h1>"
+    "<h1>";
+
+static const char _HTML_HEAD_DEVICE[] PROGMEM =
+    " Setup</h1>"
     "<div class='device'>Device: ";
 
 // ── Portal Page: Network Scanner Section ─────────────────────
@@ -541,11 +547,21 @@ String PortalPages::buildPortalPage(const String& deviceName,
 {
     (void)scanResults;    // scan results are loaded asynchronously via /scan
 
+    // Extract product prefix before last '-' for white-label title (e.g. "MySensor-FED282" -> "MySensor")
+    int dashIdx = deviceName.lastIndexOf('-');
+    String brand = (dashIdx > 0) ? deviceName.substring(0, dashIdx) : deviceName;
+    String safeBrand  = escapeHtml(brand);
+    String safeDevice = escapeHtml(deviceName);
+
     String html;
     html.reserve(4600);   // pre-allocate to avoid fragmentation
 
-    html  = FPSTR(_HTML_HEAD);
-    html += escapeHtml(deviceName);
+    html  = FPSTR(_HTML_HEAD_TOP);
+    html += safeBrand;
+    html += FPSTR(_HTML_HEAD_CSS);
+    html += safeBrand;
+    html += FPSTR(_HTML_HEAD_DEVICE);
+    html += safeDevice;
     html += FPSTR(_HTML_SCANNER);
     html += FPSTR(_HTML_WIFI1);
     html += FPSTR(_HTML_WIFI2);

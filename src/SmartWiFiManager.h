@@ -49,40 +49,59 @@
 #endif
 
 // ─────────────────────────────────────────────────────────────
-//  Timing constants — all in milliseconds
+//  Timing constants — all in milliseconds (overridable via -D)
 // ─────────────────────────────────────────────────────────────
 
-#define WIFI_TIMEOUT_LAST_MS         120000UL  // 120s  last connected at boot
-#define WIFI_TIMEOUT_LAST_RUNTIME_MS  60000UL  //  60s  last connected at runtime
-#define WIFI_TIMEOUT_PRIMARY_MS       60000UL  //  60s  WiFi1 attempt
-#define WIFI_TIMEOUT_BACKUP_MS        60000UL  //  60s  WiFi2 attempt
-#define WIFI_RUNTIME_SWITCH_MS       120000UL  //   2m  runtime disconnect wait
-#define WIFI_PORTAL_TIMEOUT_MS       180000UL  //   3m  portal auto-close
-#define WIFI_SERIAL_INTERVAL_MS        5000UL  //   5s  heartbeat interval
-#define WIFI_PORTAL_RESTART_DELAY_MS        5000UL  //   5s  delay before restart
-#define WIFI_PORTAL_CONNECT_TIMEOUT_MS     20000UL  //  20s  portal live WiFi test timeout
-#define WIFI_PORTAL_IP_DISPLAY_MS           8000UL  //   8s  restart delay after IP shown
-#define WIFI_PORTAL_IP_FALLBACK_RESTART_MS 15000UL  //  15s  max wait if client left AP
-#define WIFI_DOT_INTERVAL_MS          10000UL  //  10s  progress dot interval
-#define WIFI_RECONNECT_INTERVAL_MS    30000UL  //  30s  retry same network interval
+#ifndef WIFI_TIMEOUT_LAST_MS
+  #define WIFI_TIMEOUT_LAST_MS              120000UL  // 120s  last connected at boot
+#endif
+#ifndef WIFI_TIMEOUT_LAST_RUNTIME_MS
+  #define WIFI_TIMEOUT_LAST_RUNTIME_MS       60000UL  //  60s  last connected at runtime
+#endif
+#ifndef WIFI_TIMEOUT_PRIMARY_MS
+  #define WIFI_TIMEOUT_PRIMARY_MS            60000UL  //  60s  WiFi1 attempt
+#endif
+#ifndef WIFI_TIMEOUT_BACKUP_MS
+  #define WIFI_TIMEOUT_BACKUP_MS             60000UL  //  60s  WiFi2 attempt
+#endif
+#ifndef WIFI_RUNTIME_SWITCH_MS
+  #define WIFI_RUNTIME_SWITCH_MS            120000UL  //   2m  runtime disconnect wait
+#endif
+#ifndef WIFI_PORTAL_TIMEOUT_MS
+  #define WIFI_PORTAL_TIMEOUT_MS            180000UL  //   3m  portal auto-close
+#endif
+#ifndef WIFI_SERIAL_INTERVAL_MS
+  #define WIFI_SERIAL_INTERVAL_MS             5000UL  //   5s  warning log interval
+#endif
+#ifndef WIFI_PORTAL_RESTART_DELAY_MS
+  #define WIFI_PORTAL_RESTART_DELAY_MS        5000UL  //   5s  delay before restart
+#endif
+#ifndef WIFI_PORTAL_CONNECT_TIMEOUT_MS
+  #define WIFI_PORTAL_CONNECT_TIMEOUT_MS     20000UL  //  20s  portal live WiFi test timeout
+#endif
+#ifndef WIFI_PORTAL_IP_DISPLAY_MS
+  #define WIFI_PORTAL_IP_DISPLAY_MS           8000UL  //   8s  restart delay after IP shown
+#endif
+#ifndef WIFI_PORTAL_IP_FALLBACK_RESTART_MS
+  #define WIFI_PORTAL_IP_FALLBACK_RESTART_MS 15000UL  //  15s  max wait if client left AP
+#endif
+#ifndef WIFI_DOT_INTERVAL_MS
+  #define WIFI_DOT_INTERVAL_MS               10000UL  //  10s  progress dot interval
+#endif
 
 // ─────────────────────────────────────────────────────────────
-//  LittleFS config file
+//  LittleFS config files
 // ─────────────────────────────────────────────────────────────
 
-#define WIFI_CONFIG_FILE   "/wifi.json"   ///< Credentials — written only by portal
-#define WIFI_LAST_FILE     "/last.json"   ///< Last SSID — written at runtime
-#define WIFI_IP_WAIT_MS      8000UL       ///< Wait for DHCP IP after connect
-
-// ─────────────────────────────────────────────────────────────
-//  Serial logging — always on, uptime timestamp every line
-// ─────────────────────────────────────────────────────────────
-
-#define WIFI_LOG(msg) \
-    do { _printUptime(); Serial.println(F(msg)); } while(0)
-
-#define WIFI_LOG_VAL(msg, val) \
-    do { _printUptime(); Serial.print(F(msg)); Serial.println(val); } while(0)
+#ifndef WIFI_CONFIG_FILE
+  #define WIFI_CONFIG_FILE   "/wifi.json"   ///< Credentials — written only by portal
+#endif
+#ifndef WIFI_LAST_FILE
+  #define WIFI_LAST_FILE     "/last.json"   ///< Last SSID — written at runtime
+#endif
+#ifndef WIFI_IP_WAIT_MS
+  #define WIFI_IP_WAIT_MS      8000UL       ///< Wait for DHCP IP after connect
+#endif
 
 // ─────────────────────────────────────────────────────────────
 //  State machine
@@ -90,15 +109,15 @@
 
 enum SmartWiFiState
 {
-    WIFI_UNINITIALISED  = -1,  ///< Sentinel — before begin()
-    WIFI_BOOT           =  0,  ///< Hardware init — clean WiFi stack
-    WIFI_LOAD_SETTINGS  =  1,  ///< Mount LittleFS — load credentials
-    WIFI_CONNECT_LAST   =  2,  ///< Try last connected network  (Phase 3)
-    WIFI_CONNECT_PRIMARY=  3,  ///< Try WiFi1                   (Phase 3)
-    WIFI_CONNECT_BACKUP =  4,  ///< Try WiFi2                   (Phase 3)
-    WIFI_CONNECTED      =  5,  ///< Steady state — link up      (Phase 3)
-    WIFI_DISCONNECTED   =  6,  ///< Runtime disconnect           (Phase 3)
-    WIFI_PORTAL         =  7   ///< Captive portal active
+    WIFI_UNINITIALISED   = -1,  ///< Sentinel — before begin()
+    WIFI_BOOT            =  0,  ///< Hardware init — clean WiFi stack
+    WIFI_LOAD_SETTINGS   =  1,  ///< Mount LittleFS — load credentials
+    WIFI_CONNECT_LAST    =  2,  ///< Try last connected network
+    WIFI_CONNECT_PRIMARY =  3,  ///< Try WiFi1 (primary)
+    WIFI_CONNECT_BACKUP  =  4,  ///< Try WiFi2 (backup)
+    WIFI_CONNECTED       =  5,  ///< Steady state — link up with valid IP
+    WIFI_DISCONNECTED    =  6,  ///< Runtime disconnect — waiting before retry
+    WIFI_PORTAL          =  7   ///< Captive portal active
 };
 
 enum PortalConnectState
@@ -141,6 +160,22 @@ public:
     /** setDeviceName() — set custom portal SSID prefix (max 24 chars) */
     void setDeviceName(const char* deviceName);
 
+    /**
+     *  setAPPassword() — optional WPA2 password for the captive portal SoftAP.
+     *  Pass nullptr or "" for an open AP (default).
+     *  WPA2 requires 8-63 characters; shorter non-empty passwords are ignored.
+     */
+    void setAPPassword(const char* password);
+
+    /** setPortalTimeout() — customize portal inactivity timeout in ms (min 30s) */
+    void setPortalTimeout(unsigned long timeoutMs);
+
+    /** setDebug() — enable/disable Serial debug logs (default: true) */
+    void setDebug(bool enabled);
+
+    /** clearCredentials() — erase saved /wifi.json and /last.json without rebooting */
+    bool clearCredentials();
+
     /** loop() — call every iteration of main loop() — never blocks */
     void loop();
 
@@ -162,17 +197,6 @@ public:
      *  Use this before any local network operation.
      */
     bool isWiFiConnected() const;
-
-    /**
-     *  isInternetConnected()
-     *  Returns true when public internet is reachable.
-     *  Use this before Firebase, MQTT, OTA, NTP calls.
-     *
-     *  NOTE: Always returns false in v1.0
-     *  Internet check will be implemented in a future phase.
-     *  Architecture is ready — no changes needed when implemented.
-     */
-    bool isInternetConnected() const;
 
     /**
      *  getSSID()
@@ -293,7 +317,7 @@ private:
 
     // ── Diagnostics state ────────────────────────────────────
     bool          _wifiConnected;      ///< true = valid IP obtained
-    bool          _internetConnected;  ///< placeholder - always false v1.0
+    bool          _debugEnabled;       ///< true = print Serial logs
     unsigned long _wifiConnectedSince; ///< millis() when connection confirmed
 
     // ── State handlers ───────────────────────────────────────
@@ -316,7 +340,6 @@ private:
     unsigned long _dotPrintTime;       ///< Last dot printed
     unsigned long _disconnectTime;     ///< When disconnect happened
     unsigned long _connectedTime;      ///< When connection confirmed
-    bool          _connectBeginCalled; ///< WiFi.begin() already called
     bool          _waitingForIP;       ///< Connected — waiting for DHCP IP
     bool          _isDhcpRetry;        ///< True during DHCP retry (preserves timeout)
     bool          _isRuntimeReconnect; ///< true=runtime disconnect false=boot
@@ -340,6 +363,7 @@ private:
     bool               _portalWifiConnected;   ///< WiFi connected while portal active
     unsigned long      _restartTime;           ///< When restart timer started
     unsigned long      _portalStartTime;       ///< When portal started
+    unsigned long      _portalTimeoutMs;       ///< Configurable portal timeout
     PortalConnectState _portalConnectState;    ///< Live WiFi test state after /save
     unsigned long      _portalConnectStart;    ///< When live WiFi test started
     bool               _portalStatusDelivered; ///< True once browser fetched IP
@@ -348,8 +372,9 @@ private:
     int32_t            _portalConnectRSSI;     ///< Connected RSSI in dBm
     char               _portalFailReason[48];  ///< Failure reason for portal UI
 
-    // ── Device identity ──────────────────────────────────────
+    // ── Device identity & AP config ──────────────────────────
     char              _deviceName[25];   ///< Portal SSID prefix (max 24 + null)
+    char              _apPassword[65];   ///< Optional SoftAP WPA2 password (empty = open)
     bool              _customDeviceName; ///< True if setDeviceName() was called
 
     void startPortal();
@@ -382,10 +407,6 @@ private:
 
     // ── Timers ───────────────────────────────────────────────
     unsigned long _lastUpdateTime;
-    unsigned long _lastReconnectTime;
-    unsigned long _lastInternetCheckTime;
-    unsigned long _lastScanTime;
-    unsigned long _stateEnteredTime;
 
     // ── Serial & Identity helpers ────────────────────────────
     void _printUptime()            const;
