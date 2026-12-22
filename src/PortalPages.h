@@ -55,7 +55,7 @@ namespace PortalPages
     /**
      *  buildConnectingPage()
      *
-     *  Returns the Tasmota-style live connecting page shown after /save.
+     *  Returns the live connecting & IP status page shown after /save.
      *  Polls /status until device connects and displays the assigned IP,
      *  gateway, RSSI, copy/open link, or failure reason with retry option.
      *

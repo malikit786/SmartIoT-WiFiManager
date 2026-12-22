@@ -736,7 +736,7 @@ void SmartWiFiManager::handlePortal()
         startPortal();
     }
 
-    // ── Live WiFi connection test after /save (Tasmota-style) ─
+    // ── Live WiFi connection test after /save ────────────────
     if (_portalConnectState == PORTAL_CONN_CONNECTING)
     {
         processPortalConnect();
@@ -1069,7 +1069,7 @@ void SmartWiFiManager::handleSave()
         LittleFS.remove(WIFI_LAST_FILE);
     }
 
-    // Start live non-blocking connection test in WIFI_AP_STA (Tasmota-style)
+    // Start live non-blocking connection test in WIFI_AP_STA
     // SoftAP stays alive so browser receives the assigned IP address via /status
     WiFi.scanDelete();
     WiFi.disconnect(false);   // false keeps WIFI_AP_STA mode intact

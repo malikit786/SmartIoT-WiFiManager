@@ -1,14 +1,13 @@
 {
   "name": "SmartIoT-WiFiManager",
   "version": "1.1.0",
-  "description": "Non-blocking WiFi Manager for ESP8266 and ESP32 inspired by Tasmota firmware philosophy, with dual credentials, LittleFS storage, wildcard DNS captive portal, and live IP display on connect.",
+  "description": "Professional non-blocking WiFi Manager for ESP8266 and ESP32 with dual credentials, LittleFS storage, wildcard DNS captive portal, and live IP display on connect.",
   "keywords": [
     "wifi",
     "wifimanager",
     "captive-portal",
     "esp8266",
     "esp32",
-    "tasmota",
     "littlefs",
     "iot",
     "non-blocking"

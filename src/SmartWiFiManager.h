@@ -8,7 +8,7 @@
  *
  *  Philosophy:
  *    WiFi is a service — not the heart of the firmware.
- *    Inspired by Tasmota. Built from scratch.
+ *    Built from scratch for reliable IoT deployments.
  *    Main loop is NEVER blocked under any condition.
  *
  *  Usage:
@@ -186,7 +186,7 @@ public:
     bool hasCredentials() const;
 
     // ── Diagnostics API ──────────────────────────────────────
-    //  Tasmota-inspired status reporting
+    //  Read-only status reporting
     //  Safe to call from any firmware task at any time
     //  All functions are const — read only, never modify state
 

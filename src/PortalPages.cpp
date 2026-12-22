@@ -319,7 +319,7 @@ static const char _HTML_JS[] PROGMEM =
 
     "</script></body></html>";
 
-// ── Live Connecting & IP Display Page (Tasmota-style) ────────
+// ── Live Connecting & IP Display Page ────────────────────────
 
 static const char _HTML_CONN_HEAD[] PROGMEM =
     "<!DOCTYPE html><html><head>"
