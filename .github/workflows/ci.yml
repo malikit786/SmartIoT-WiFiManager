@@ -16,7 +16,7 @@ jobs:
       - uses: arduino/arduino-lint-action@v2
         with:
           compliance: strict
-          library-manager: update
+          library-manager: submit
 
   compile-esp8266:
     name: Compile ESP8266
@@ -30,6 +30,7 @@ jobs:
             - name: esp8266:esp8266
               source-url: https://arduino.esp8266.com/stable/package_esp8266com_index.json
           libraries: |
+            - source-path: ./
             - name: ArduinoJson
           sketch-paths: |
             - examples/BasicUsage
@@ -39,6 +40,7 @@ jobs:
     name: Compile ESP32
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         fqbn:
           - esp32:esp32:esp32
@@ -52,6 +54,7 @@ jobs:
             - name: esp32:esp32
               source-url: https://espressif.github.io/arduino-esp32/package_esp32_index.json
           libraries: |
+            - source-path: ./
             - name: ArduinoJson
           sketch-paths: |
             - examples/BasicUsage
