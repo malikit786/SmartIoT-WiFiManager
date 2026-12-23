@@ -255,6 +255,21 @@ void setup() {
 - `SmartWiFi.openPortal()` clears only WiFi credentials (keeps your custom parameters pre-filled).
 - `SmartWiFi.factoryReset()` wipes **everything** (WiFi, Static IP, and Custom Parameters) and restarts into the portal.
 
+### G. ESP32-C3 SuperMini & External Antenna Support
+- **ESP32-C3 SuperMini (Automatic):** Many ESP32-C3 SuperMini boards have a compact ceramic antenna that fails to connect at full `19.5 dBm` TX power. When compiling for **ESP32-C3**, this library **automatically applies `WIFI_POWER_8_5dBm`** on every WiFi mode change — no extra code needed!
+- **Using an External u.FL / IPEX Antenna (full power):** If you attach an external antenna (or use a full-size antenna board), restore full TX power before `begin()`:
+  ```cpp
+  SmartWiFi.setTxPower(WIFI_POWER_19_5dBm);
+  SmartWiFi.begin();
+  ```
+- **Boards With an RF Antenna Switch Pin (e.g., Seeed XIAO ESP32C6):**
+  ```cpp
+  // setExternalAntenna(selectPin, selectLevel, enablePin, enableLevel)
+  SmartWiFi.setExternalAntenna(14, HIGH, 3, LOW);
+  SmartWiFi.setTxPower(WIFI_POWER_19_5dBm);
+  SmartWiFi.begin();
+  ```
+
 ---
 
 ## Step 7: Understanding Device States

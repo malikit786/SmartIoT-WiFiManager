@@ -2,7 +2,7 @@
  * ============================================================
  *  SmartIoT Core — WiFi Manager
  *  File    : SmartWiFiManager.h
- *  Version : 1.2.0
+ *  Version : 1.2.1
  *  Target  : ESP8266 & ESP32 / Arduino Framework
  * ============================================================
  *
@@ -114,6 +114,15 @@
   #define WIFI_IP_WAIT_MS    8000UL         ///< Wait for DHCP IP after connect
 #endif
 
+// ESP32-C3 SuperMini / compact ceramic antenna TX power workaround.
+// Default 8.5 dBm prevents RF reflection & WiFi dropouts on C3 SuperMini boards.
+// Override via SmartWiFi.setTxPower(WIFI_POWER_19_5dBm) when using an external antenna.
+#if defined(ESP32) && defined(CONFIG_IDF_TARGET_ESP32C3)
+  #ifndef WIFI_ESP32C3_TX_POWER
+    #define WIFI_ESP32C3_TX_POWER WIFI_POWER_8_5dBm
+  #endif
+#endif
+
 // ─────────────────────────────────────────────────────────────
 //  State machine
 // ─────────────────────────────────────────────────────────────
@@ -202,6 +211,34 @@ public:
 
     /** setDebug() — enable/disable Serial debug logs (default: true) */
     void setDebug(bool enabled);
+
+    // ── RF / Antenna Configuration ───────────────────────────
+
+#if defined(ESP32)
+    /**
+     *  setTxPower() — set WiFi TX power level (automatically re-applied on
+     *  every WiFi mode change). On ESP32-C3, defaults to WIFI_POWER_8_5dBm
+     *  for SuperMini antenna stability; pass WIFI_POWER_19_5dBm if using
+     *  an external antenna or full-size PCB antenna.
+     */
+    void setTxPower(wifi_power_t power);
+#elif defined(ESP8266)
+    /**
+     *  setTxPower() — set WiFi output power in dBm (0.0 to 20.5).
+     */
+    void setTxPower(float powerDbm);
+#endif
+
+    /**
+     *  setExternalAntenna() — configure hardware RF antenna switch pin(s)
+     *  for boards with an on-board antenna switch (e.g., XIAO ESP32C6:
+     *  selectPin=14, selectLevel=HIGH, enablePin=3, enableLevel=LOW).
+     *  Leave enablePin = -1 if the board has only a single select pin.
+     */
+    void setExternalAntenna(int8_t selectPin,
+                            bool selectLevel = HIGH,
+                            int8_t enablePin = -1,
+                            bool enableLevel = LOW);
 
     // ── Custom Portal Parameters ─────────────────────────────
 
@@ -494,6 +531,18 @@ private:
     StaticIPConfig    _staticIP;
     bool              _staticConfigApplied;
 
+    // ── RF / Antenna config ──────────────────────────────────
+#if defined(ESP32)
+    wifi_power_t      _txPower;
+#elif defined(ESP8266)
+    float             _txPowerDbm;
+#endif
+    bool              _txPowerSet;
+    int8_t            _extAntSelectPin;
+    bool              _extAntSelectLevel;
+    int8_t            _extAntEnablePin;
+    bool              _extAntEnableLevel;
+
     void startPortal();
     void stopPortal();
     void handleRoot();
@@ -505,6 +554,8 @@ private:
     void processPortalConnect();
     void applyHostname();
     void applyIPConfig();
+    void applyTxPower();
+    void applyExternalAntenna();
     void startMDNS();
     void stopMDNS();
     String buildPortalExtraHtml() const;

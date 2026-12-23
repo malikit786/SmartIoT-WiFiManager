@@ -2,7 +2,7 @@
  * ============================================================
  *  SmartIoT Core - WiFi Manager
  *  File    : SmartWiFiManager.cpp
- *  Version : 1.2.0
+ *  Version : 1.2.1
  *  Target  : ESP8266 & ESP32 / Arduino Framework
  * ============================================================
  */
@@ -65,6 +65,22 @@ SmartWiFiManager::SmartWiFiManager()
     , _mdnsRunning(false)
     , _paramCount(0)
     , _staticConfigApplied(false)
+#if defined(ESP32)
+  #if defined(CONFIG_IDF_TARGET_ESP32C3)
+    , _txPower(WIFI_ESP32C3_TX_POWER)
+    , _txPowerSet(true)
+  #else
+    , _txPower(WIFI_POWER_19_5dBm)
+    , _txPowerSet(false)
+  #endif
+#elif defined(ESP8266)
+    , _txPowerDbm(20.5f)
+    , _txPowerSet(false)
+#endif
+    , _extAntSelectPin(-1)
+    , _extAntSelectLevel(true)
+    , _extAntEnablePin(-1)
+    , _extAntEnableLevel(false)
     , _hasWifi1(false)
     , _hasWifi2(false)
     , _hasLastSSID(false)
@@ -126,6 +142,62 @@ void SmartWiFiManager::setPortalTimeout(unsigned long timeoutMs)
 void SmartWiFiManager::setDebug(bool enabled)
 {
     _debugEnabled = enabled;
+}
+
+// ─────────────────────────────────────────────────────────────
+//  RF / Antenna Configuration API
+// ─────────────────────────────────────────────────────────────
+
+#if defined(ESP32)
+void SmartWiFiManager::setTxPower(wifi_power_t power)
+{
+    _txPower    = power;
+    _txPowerSet = true;
+}
+#elif defined(ESP8266)
+void SmartWiFiManager::setTxPower(float powerDbm)
+{
+    if (powerDbm < 0.0f)  powerDbm = 0.0f;
+    if (powerDbm > 20.5f) powerDbm = 20.5f;
+    _txPowerDbm = powerDbm;
+    _txPowerSet = true;
+}
+#endif
+
+void SmartWiFiManager::setExternalAntenna(int8_t selectPin,
+                                          bool selectLevel,
+                                          int8_t enablePin,
+                                          bool enableLevel)
+{
+    _extAntSelectPin   = selectPin;
+    _extAntSelectLevel = selectLevel;
+    _extAntEnablePin   = enablePin;
+    _extAntEnableLevel = enableLevel;
+}
+
+void SmartWiFiManager::applyExternalAntenna()
+{
+    if (_extAntEnablePin >= 0)
+    {
+        pinMode(_extAntEnablePin, OUTPUT);
+        digitalWrite(_extAntEnablePin, _extAntEnableLevel ? HIGH : LOW);
+    }
+    if (_extAntSelectPin >= 0)
+    {
+        pinMode(_extAntSelectPin, OUTPUT);
+        digitalWrite(_extAntSelectPin, _extAntSelectLevel ? HIGH : LOW);
+        WIFI_LOG_VAL("[WiFi] External antenna switch enabled on GPIO: ", _extAntSelectPin);
+    }
+}
+
+void SmartWiFiManager::applyTxPower()
+{
+    if (!_txPowerSet) return;
+#if defined(ESP32)
+    WiFi.setTxPower(_txPower);
+#elif defined(ESP8266)
+    WiFi.setOutputPower(_txPowerDbm);
+#endif
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -542,7 +614,10 @@ void SmartWiFiManager::handleBoot()
 
     _isRuntimeReconnect = false;   // boot - use full timeouts
 
+    applyExternalAntenna();
+
     WiFi.mode(WIFI_STA);
+    applyTxPower();
     WIFI_LOG("[WiFi] Mode: Station only");
 
     WiFi.persistent(false);
@@ -882,11 +957,13 @@ void SmartWiFiManager::startConnection(const char* ssid, const char* password)
     // Clear previous STA session before starting a fresh attempt
 #if defined(ESP32)
     WiFi.mode(WIFI_STA);
+    applyTxPower();
     WiFi.disconnect(false);         // keep STA radio started on ESP32
 #else
     // disconnect(true) clears ESP8266 SDK internal cache
     // Without this, runtime reconnect can get fake WL_CONNECTED with RSSI=31
     WiFi.disconnect(true);
+    applyTxPower();
 #endif
 
     // Apply hostname and Static IP / DHCP config before associating
@@ -1158,6 +1235,7 @@ void SmartWiFiManager::startPortal()
     // Allow ESP32 LwIP SoftAP interface to assign 192.168.4.1 before DNS starts
     delay(100);
 #endif
+    applyTxPower();
 
     IPAddress apIP = WiFi.softAPIP();
 
@@ -1206,6 +1284,7 @@ void SmartWiFiManager::stopPortal()
     _server.stop();
     WiFi.softAPdisconnect(true);
     WiFi.mode(WIFI_STA);
+    applyTxPower();
     _portalStarted         = false;
     _portalWifiConnected   = false;
     _restartPending        = false;
@@ -2271,7 +2350,7 @@ void SmartWiFiManager::_printBanner() const
 
     Serial.println();
     Serial.println(F("========================================"));
-    Serial.println(F("  SmartIoT Core - WiFi Manager v1.2.0"));
+    Serial.println(F("  SmartIoT Core - WiFi Manager v1.2.1"));
 #if defined(ESP32)
     Serial.println(F("  Board  : ESP32"));
 #else

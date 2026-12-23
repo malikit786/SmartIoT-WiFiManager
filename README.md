@@ -16,7 +16,7 @@ A professional, **100% non-blocking** WiFi Manager library for **ESP8266** and *
 
 ## Features
 
-- **Dual-Platform Support:** Single codebase for **ESP8266** (Core 2.x / 3.x) and **ESP32** (Core 2.x / 3.x — ESP32, S2, S3, C3).
+- **Dual-Platform Support + ESP32-C3 Antenna Fix:** Single codebase for **ESP8266** (Core 2.x / 3.x) and **ESP32** (Core 2.x / 3.x — ESP32, S2, S3, C3), with automatic `8.5 dBm` TX power stability fix on **ESP32-C3 SuperMini** boards plus `setTxPower()` & `setExternalAntenna()` helpers.
 - **100% Non-Blocking 9-State Engine:** `Boot → Load Settings → Connect Last → Primary → Backup → Connected / Disconnected / Portal`.
 - **Live IP & mDNS Display on Connect:** After saving credentials in the portal, the device tests WiFi while keeping the hotspot active (`WIFI_AP_STA`) and displays the **assigned IP address**, clickable `http://<IP>` link, **Copy IP** button, **`http://<hostname>.local` mDNS URL**, Gateway, and signal strength — or the exact failure reason with instant retry.
 - **Custom Portal Parameters:** Register up to 8 custom fields (MQTT broker, port, API token, Device ID, password-masked secrets, etc.) with one line (`addParameter()`), persisted safely in `/params.json`.
@@ -106,6 +106,8 @@ See **`examples/BasicUsage`** for a minimal starter and **`examples/FullFeatured
 | `setAPPassword(pass)` | Sets optional WPA2 password (8–63 chars) for the setup hotspot; `nullptr`/`""` = open AP. |
 | `setPortalTimeout(ms)` | Sets portal inactivity timeout in milliseconds (minimum 30,000 ms; default 3 min). |
 | `setDebug(enabled)` | Enables or disables Serial debug output (default `true`). |
+| `setTxPower(power)` | Sets WiFi TX power (`wifi_power_t` on ESP32; `float` dBm on ESP8266), auto-reapplied on mode switches. Defaults to `WIFI_POWER_8_5dBm` on ESP32-C3. |
+| `setExternalAntenna(selPin, selLevel, enPin, enLevel)` | Optional hardware RF antenna switch pin config (e.g., XIAO ESP32C6). |
 | `openPortal()` | Erases WiFi credentials (`/wifi.json`, `/last.json`) and restarts into the portal (preserves custom params). |
 | `clearCredentials()` | Erases `/wifi.json` and `/last.json` without rebooting. |
 | `factoryReset()` | Erases **all** saved files (`/wifi.json`, `/last.json`, `/net.json`, `/params.json`) and restarts into the portal. |

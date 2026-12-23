@@ -24,6 +24,8 @@ setDeviceName	KEYWORD2
 setAPPassword	KEYWORD2
 setPortalTimeout	KEYWORD2
 setDebug	KEYWORD2
+setTxPower	KEYWORD2
+setExternalAntenna	KEYWORD2
 addParameter	KEYWORD2
 getParameter	KEYWORD2
 setParameter	KEYWORD2

@@ -16,6 +16,7 @@ jobs:
       - uses: arduino/arduino-lint-action@v2
         with:
           compliance: strict
+          library-manager: update
 
   compile-esp8266:
     name: Compile ESP8266
@@ -43,6 +44,7 @@ jobs:
       matrix:
         fqbn:
           - esp32:esp32:esp32
+          - esp32:esp32:esp32c3
           - esp32:esp32:esp32s3
     steps:
       - uses: actions/checkout@v4
